@@ -1,0 +1,215 @@
+{
+  "source_release": "bxi_rc_ros2_v261116-1",
+  "http_endpoints": [
+    {
+      "method": "GET",
+      "name": "list",
+      "path_regex": "^/api/v1/maps/?$"
+    },
+    {
+      "method": "GET",
+      "name": "get",
+      "path_regex": "^/api/v1/maps/([A-Za-z0-9_-]{1,64})/?$"
+    },
+    {
+      "method": "GET",
+      "name": "thumb",
+      "path_regex": "^/api/v1/maps/([A-Za-z0-9_-]{1,64})/thumbnail\\.png$"
+    },
+    {
+      "method": "GET",
+      "name": "tile",
+      "path_regex": "^/api/v1/maps/([A-Za-z0-9_-]{1,64})/tile/(\\d+)/(\\d+)/(\\d+)\\.png$"
+    },
+    {
+      "method": "GET",
+      "name": "sidecar",
+      "path_regex": "^/api/v1/maps/([A-Za-z0-9_-]{1,64})/(waypoints|regions|topology)/?$"
+    },
+    {
+      "method": "GET",
+      "name": "routes",
+      "path_regex": "^/api/v1/maps/([A-Za-z0-9_-]{1,64})/routes/?$"
+    },
+    {
+      "method": "GET",
+      "name": "route",
+      "path_regex": "^/api/v1/maps/([A-Za-z0-9_-]{1,64})/routes/([A-Za-z0-9_-]{1,64})/?$"
+    },
+    {
+      "method": "PUT",
+      "name": "sidecar",
+      "path_regex": "^/api/v1/maps/([A-Za-z0-9_-]{1,64})/(waypoints|regions|topology)/?$"
+    },
+    {
+      "method": "PUT",
+      "name": "route",
+      "path_regex": "^/api/v1/maps/([A-Za-z0-9_-]{1,64})/routes/([A-Za-z0-9_-]{1,64})/?$"
+    },
+    {
+      "method": "POST",
+      "name": "activate",
+      "path_regex": "^/api/v1/maps/([A-Za-z0-9_-]{1,64})/activate/?$"
+    },
+    {
+      "method": "POST",
+      "name": "rename",
+      "path_regex": "^/api/v1/maps/([A-Za-z0-9_-]{1,64})/rename/?$"
+    },
+    {
+      "method": "POST",
+      "name": "routes",
+      "path_regex": "^/api/v1/maps/([A-Za-z0-9_-]{1,64})/routes/?$"
+    },
+    {
+      "method": "POST",
+      "name": "route_rename",
+      "path_regex": "^/api/v1/maps/([A-Za-z0-9_-]{1,64})/routes/([A-Za-z0-9_-]{1,64})/rename/?$"
+    },
+    {
+      "method": "DELETE",
+      "name": "route",
+      "path_regex": "^/api/v1/maps/([A-Za-z0-9_-]{1,64})/routes/([A-Za-z0-9_-]{1,64})/?$"
+    },
+    {
+      "method": "DELETE",
+      "name": "get",
+      "path_regex": "^/api/v1/maps/([A-Za-z0-9_-]{1,64})/?$"
+    },
+    {
+      "method": "POST",
+      "name": "nav_initial_pose",
+      "path_regex": "^/api/v1/nav/initial_pose/?$"
+    },
+    {
+      "method": "POST",
+      "name": "nav_goal",
+      "path_regex": "^/api/v1/nav/goal/?$"
+    },
+    {
+      "method": "POST",
+      "name": "nav_cancel",
+      "path_regex": "^/api/v1/nav/cancel/?$"
+    },
+    {
+      "method": "POST",
+      "name": "nav_pause",
+      "path_regex": "^/api/v1/nav/pause/?$"
+    },
+    {
+      "method": "POST",
+      "name": "nav_retry",
+      "path_regex": "^/api/v1/nav/retry/?$"
+    },
+    {
+      "method": "POST",
+      "name": "tour_start",
+      "path_regex": "^/api/v1/tour/start/?$"
+    },
+    {
+      "method": "POST",
+      "name": "tour_pause",
+      "path_regex": "^/api/v1/tour/pause/?$"
+    },
+    {
+      "method": "POST",
+      "name": "tour_resume",
+      "path_regex": "^/api/v1/tour/resume/?$"
+    },
+    {
+      "method": "POST",
+      "name": "tour_stop",
+      "path_regex": "^/api/v1/tour/stop/?$"
+    },
+    {
+      "method": "POST",
+      "name": "tour_skip",
+      "path_regex": "^/api/v1/tour/skip/?$"
+    },
+    {
+      "method": "POST",
+      "name": "tour_retry",
+      "path_regex": "^/api/v1/tour/retry/?$"
+    },
+    {
+      "method": "GET",
+      "name": "tour_status",
+      "path_regex": "^/api/v1/tour/status/?$"
+    },
+    {
+      "method": "GET",
+      "name": "tour_actions",
+      "path_regex": "^/api/v1/tour/actions/?$"
+    },
+    {
+      "method": "POST",
+      "name": "mapping_start",
+      "path_regex": "^/api/v1/mapping/start/?$"
+    },
+    {
+      "method": "POST",
+      "name": "mapping_stop",
+      "path_regex": "^/api/v1/mapping/stop/?$"
+    },
+    {
+      "method": "POST",
+      "name": "mapping_save",
+      "path_regex": "^/api/v1/mapping/save/?$"
+    },
+    {
+      "method": "POST",
+      "name": "mapping_pause",
+      "path_regex": "^/api/v1/mapping/pause/?$"
+    },
+    {
+      "method": "POST",
+      "name": "mapping_clear_terrain",
+      "path_regex": "^/api/v1/mapping/clear_terrain/?$"
+    },
+    {
+      "method": "GET",
+      "name": "mapping_status",
+      "path_regex": "^/api/v1/mapping/status/?$"
+    },
+    {
+      "method": "GET",
+      "name": "runtime_status",
+      "path_regex": "^/api/v1/runtime/status/?$"
+    },
+    {
+      "method": "PUT",
+      "name": "runtime_mode",
+      "path_regex": "^/api/v1/runtime/mode/?$"
+    },
+    {
+      "method": "GET",
+      "name": "lidar_config",
+      "path_regex": "^/api/v1/lidar/config$"
+    },
+    {
+      "method": "PUT",
+      "name": "lidar_config",
+      "path_regex": "^/api/v1/lidar/config$"
+    },
+    {
+      "method": "POST",
+      "name": "lidar_discover",
+      "path_regex": "^/api/v1/lidar/discover$"
+    }
+  ],
+  "websocket_types": [
+    "nav.map",
+    "nav.scan",
+    "nav.pose",
+    "nav.path.global",
+    "nav.costmap.global",
+    "nav.costmap.local",
+    "nav.footprint",
+    "nav.cloud",
+    "nav.status",
+    "nav.tour.status",
+    "nav.mapping.status",
+    "nav.runtime.status",
+    "nav.reloc_required"
+  ]
+}

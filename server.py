@@ -6,7 +6,6 @@ import json
 import logging
 from pathlib import Path
 import secrets
-import sys
 import time
 from urllib.parse import urlsplit, parse_qs, unquote
 from adapter import Adapter
@@ -18,9 +17,8 @@ class Server(ThreadingHTTPServer):
     daemon_threads=True
     def __init__(self,address,adapter):
         self.adapter=adapter
-        sys.path.insert(0,str(STATIC.parent/'plugins'/'table_grasp_deps'))
         from plugins.bxi_table_grasp.workbench import WorkbenchGrasp
-        self.grasp=WorkbenchGrasp(adapter,STATIC.parent/'grasp_web.json')
+        self.grasp=WorkbenchGrasp(adapter,Path('/opt/bxi/config/navigation/grasp_web.json'))
         self.token=secrets.token_urlsafe(32)
         super().__init__(address,Handler)
 

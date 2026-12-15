@@ -24,9 +24,9 @@
 本机已有 ROS 2 Humble、官方 RC HTTP/WebSocket 网关和 SLAM 导航包。Python 3.10 虚拟环境使用系统 numpy；额外依赖见 `requirements.txt`。TF 只读订阅使用系统 `rclpy`、`tf2_ros`，DDS 配置与机器人保持一致（domain 22、CycloneDDS、lo）。Playwright 仅用于开发验证，不参与服务运行。
 
 ```bash
-cd /home/bxi/code/bxi_navigation_web
-python3 -m venv --system-site-packages .venv
-.venv/bin/pip install -r requirements.txt
+cd /opt/bxi/navigation_web
+sudo /usr/bin/python3 -m venv --system-site-packages .venv
+sudo .venv/bin/pip install -c constraints.txt -r requirements.txt
 sudo install -m 644 bxi-navigation-web.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now bxi-navigation-web.service
@@ -38,6 +38,8 @@ sudo journalctl -u bxi-navigation-web.service -n 50
 sudo systemctl restart bxi-navigation-web.service
 sudo systemctl disable --now bxi-navigation-web.service
 ```
+
+网页和命令行工具 [client](client/README.md) 共用 `bxi_client.py`，各自保留原有 WebSocket 身份。抓取配置由现场单独提供，路径为 `/opt/bxi/config/navigation/grasp_web.json`，属主 root，权限 0640。抓取插件的 Python 依赖由环境提供，`constraints.txt` 记录了现场版本。
 
 服务读取 `/var/lib/bxi/binding.json` 签名访问 `127.0.0.1:8082` 和 `127.0.0.1:8081`；密钥不发给浏览器。官方地图从 `/var/lib/bxi/maps` 只读加载。上述文件只允许 root 访问，因此服务以 root 运行。默认监听局域网 8090，不内置账号登录；写请求使用同源会话令牌。
 
@@ -70,14 +72,16 @@ sudo systemctl disable --now bxi-navigation-web.service
 ## 验证
 
 ```bash
-.venv/bin/python -m pytest -q tests/test_adapter.py
+source /opt/bxi/bxi_ros2_pkg/setup.bash
+export PYTHONPATH=/opt/bxi/bxi_rl_controller_ros2_example/lib/python3.10/site-packages:$PYTHONPATH
+PYTHONNOUSERSITE=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -B -m pytest -q -p no:cacheprovider tests
 .venv/bin/python tests/browser_flow_check.py
 .venv/bin/python tests/browser_check.py
 ```
 
 前两项使用隔离的模拟机器人，覆盖 PCD 解析、地图切换、单/多点指令、路线朝向、暂停继续以及页面操作流程。第三项只读验证已部署服务的真实地图预览及桌面/手机布局。浏览器验证需安装 `requirements-dev.txt` 和 `playwright install chromium`。
 
-`tests/real_routes_check.py` 已在本机验证真实官方路线的创建、读取、更新和删除，只创建并清理自己的临时路线，未改变默认路线。`validation/` 保存浏览器检查结果及截图。
+`tests/real_routes_check.py` 已在本机验证真实官方路线的创建、读取、更新和删除，只创建并清理自己的临时路线，未改变默认路线。迁移前的验证记录保存在 `~/archives/engineering_20261215/layout/before/bxi_navigation_web/validation/`。
 
 本次没有下发真实导航目标或验证机器人行走。实机移动、避障效果和导航中的实时点云对齐仍需现场联调。
 
@@ -85,7 +89,7 @@ sudo systemctl disable --now bxi-navigation-web.service
 ### 手柄接管与恢复导航（2026-11-24）
 
 手柄、主控、RC 网关和本服务使用 Domain 22。主控侧配套修改位于
-`/home/bxi/code/control_input_fix_20261124/stage/bxi_example_py_elf3/`；需安装并重新启动主控后生效。
+`/opt/bxi/bxi_rl_controller_ros2_example/lib/python3.10/site-packages/bxi_example_py_elf3/`；需安装并重新启动主控后生效。
 
 - 推动手柄立即取得速度控制权；本服务通过原有单点/多点暂停接口请求暂停任务。
 - 松杆或手柄断开后主控输出零速度，继续屏蔽网关速度，不自动恢复导航。
@@ -103,4 +107,4 @@ sudo systemctl disable --now bxi-navigation-web.service
 
 验证：`tests/test_ownership.py`、`tests/test_ownership_transport.py`、
 `tests/ownership_ui_check.cjs` 及配套主控回归测试。安装和现场验证步骤见
-`/home/bxi/code/control_input_fix_20261124/DEPLOYMENT.txt`。
+`/home/bxi/archives/development/control_input_fix_20261124/DEPLOYMENT.txt`。

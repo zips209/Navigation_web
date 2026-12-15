@@ -5,8 +5,8 @@ After=network.target bxi_rc_ros2.service
 [Service]
 Type=simple
 User=root
-WorkingDirectory=/home/bxi/code/bxi_navigation_web
-ExecStart=/home/bxi/code/bxi_navigation_web/start.sh --port 8090
+WorkingDirectory=/opt/bxi/navigation_web
+ExecStart=/opt/bxi/navigation_web/start.sh --port 8090
 Restart=on-failure
 RestartSec=5
 UMask=0077

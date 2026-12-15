@@ -39,6 +39,8 @@ def decode_cloud(payload):
 
 
 class NavigationClient:
+    client_id = "bxi-navigation-web"
+
     def __init__(self, host="127.0.0.1", credentials="/var/lib/bxi/binding.json"):
         record = json.loads(Path(credentials).read_text())
         self.host = host
@@ -122,7 +124,7 @@ class NavigationClient:
         """Yield received JSON messages. Requires websocket-client."""
         import websocket
         auth = self._auth()
-        auth["client_id"] = "bxi-navigation-web"
+        auth["client_id"] = self.client_id
         ws = websocket.create_connection(
             f"ws://{self.host}:8081/?{urlencode(auth)}", timeout=2,
             http_no_proxy=[self.host],
@@ -150,7 +152,7 @@ class NavigationClient:
             ws.close()
 
 
-def main():
+def main(client_type=NavigationClient):
     parser = argparse.ArgumentParser(description="BXI 建图导航接口客户端")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--credentials", default="/var/lib/bxi/binding.json")
@@ -166,7 +168,7 @@ def main():
     events.add_argument("--seconds", type=float, default=10)
     args = parser.parse_args()
     try:
-        client = NavigationClient(args.host, args.credentials)
+        client = client_type(args.host, args.credentials)
         if args.command == "events":
             for event in client.events(args.seconds):
                 if str(event.get("type", "")).startswith("nav."):
