@@ -9,17 +9,17 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 
-URDF = Path("/opt/bxi/mods/com.bxi.model_deployment/assets/elf3-dof31.urdf")
-FEET_XML = Path("/opt/bxi/bxi_rl_controller_ros2_example/share/bxi_example_py_elf3/"
-                "data/mujoco_simulation/elf3.xml")
-
-
 def numbers(element, attribute, default):
     return np.fromstring(element.get(attribute, default), sep=" ")
 
 
 class FootKinematics:
-    def __init__(self, urdf=URDF, feet_xml=FEET_XML):
+    def __init__(self, urdf=None, feet_xml=None):
+        if urdf is None or feet_xml is None:
+            from ament_index_python.packages import get_package_share_directory
+            data = Path(get_package_share_directory("bxi_example_py_elf3")) / "data"
+            urdf = urdf or data / "urdf/elf3.urdf"
+            feet_xml = feet_xml or data / "mujoco_simulation/elf3.xml"
         joints = {joint.find("child").get("link"): joint for joint in ElementTree.parse(urdf).iter("joint")}
         bodies = {body.get("name"): body for body in ElementTree.parse(feet_xml).iter("body")}
         self.legs = []

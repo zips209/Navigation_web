@@ -6,8 +6,6 @@ import io
 import json
 import math
 import os
-from pathlib import Path
-import runpy
 import shlex
 import subprocess
 import time
@@ -44,8 +42,6 @@ def grasp_pose(state, received_ns):
             or not all(type(value) in (int, float) and math.isfinite(value)
                        for value in (*values, joint_time, *gripper_times))):
         return None
-    protocol = Path("/opt/bxi/mods/com.bxi.model_deployment/protocol.py")
-    names = runpy.run_path(str(protocol))["STATE_NAMES"]
     return {
         "recorded_at_ns": received_ns,
         "connection_id": state["connection_id"],
@@ -53,8 +49,7 @@ def grasp_pose(state, received_ns):
         "stop_request_id": state["last_command"]["request_id"],
         "joint_mono": joint_time,
         "gripper_mono": list(gripper_times),
-        "joints_rad": dict(zip(names[:31], values[:31])),
-        "gripper_open_fraction": dict(zip(names[31:], values[31:])),
+        "state": values,
     }
 
 

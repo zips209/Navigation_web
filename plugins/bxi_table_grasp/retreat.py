@@ -12,18 +12,19 @@ import numpy as np
 import yaml
 
 
-NAV_ROOT = Path("/opt/bxi/bxi_rc_slam/install")
-MONITOR_CONFIG = NAV_ROOT / "share/nav/config/collision_monitor_params.yaml"
-MONITOR_EXECUTABLE = NAV_ROOT / "lib/nav/collision_monitor_with_status"
 MONITOR_NODE = "table_grasp_reverse_monitor"
 REVERSE_COMMAND = "/bxi/table_grasp/reverse_cmd_vel"
 
 
 @asynccontextmanager
 async def reverse_monitor(node, check_control):
+    from ament_index_python.packages import get_package_prefix
     from lifecycle_msgs.srv import ChangeState
 
-    config = yaml.safe_load(MONITOR_CONFIG.read_text())["collision_monitor"]["ros__parameters"]
+    nav_root = Path(get_package_prefix("nav"))
+    config_path = nav_root / "share/nav/config/collision_monitor_params.yaml"
+    executable = nav_root / "lib/nav/collision_monitor_with_status"
+    config = yaml.safe_load(config_path.read_text())["collision_monitor"]["ros__parameters"]
     config["polygons"] = [name for name in config["polygons"] if name != "FrontStop"]
     if not any(config[name]["action_type"] == "approach" and config[name].get("enabled", True)
                for name in config["polygons"]):
@@ -44,9 +45,9 @@ async def reverse_monitor(node, check_control):
         with tempfile.TemporaryDirectory(prefix="bxi-reverse-monitor-") as directory:
             params = Path(directory) / "monitor.yaml"
             params.write_text(yaml.safe_dump({MONITOR_NODE: {"ros__parameters": config}}))
-            libraries = os.pathsep.join(filter(None, (str(NAV_ROOT / "lib"), os.getenv("LD_LIBRARY_PATH"))))
+            libraries = os.pathsep.join(filter(None, (str(nav_root / "lib"), os.getenv("LD_LIBRARY_PATH"))))
             process = await asyncio.create_subprocess_exec(
-                str(MONITOR_EXECUTABLE), "--ros-args", "-r", f"__node:={MONITOR_NODE}",
+                str(executable), "--ros-args", "-r", f"__node:={MONITOR_NODE}",
                 "-r", "/nav/obstacle_state:=/bxi/table_grasp/reverse_obstacle_state",
                 "--params-file", str(params), env={**os.environ, "LD_LIBRARY_PATH": libraries})
             try:

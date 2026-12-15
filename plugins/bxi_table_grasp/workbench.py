@@ -206,17 +206,14 @@ class WorkbenchGrasp:
                 "phase": phase, "running": phase == "running",
             }) if status.get("active") else None
 
-    def installed(self):
-        mod = Path("/opt/bxi/mods/com.bxi.model_deployment/carry_state.py")
+    def configuration_error(self):
         if not self.config_path.is_file():
             return "网页抓取配置尚未部署"
-        if not mod.is_file():
-            return "机器人尚未安装搬运版部署 Mod"
         return ""
 
     def snapshot(self):
         with self.lock:
-            result = {**self.progress, "active": self.job is not None, "unavailable": self.installed()}
+            result = {**self.progress, "active": self.job is not None, "unavailable": self.configuration_error()}
             deployment = self.deployment
         with self.adapter.lock:
             adapter = self.adapter
@@ -235,7 +232,7 @@ class WorkbenchGrasp:
 
     def start(self, body):
         plan_id = body.get("plan_id")
-        blocker = self.installed()
+        blocker = self.configuration_error()
         if blocker:
             raise ValueError(blocker)
         config = json.loads(self.config_path.read_text())

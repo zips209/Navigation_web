@@ -45,6 +45,12 @@ sudo systemctl disable --now bxi-navigation-web.service
 
 导入的 PCD 存放在 `/var/lib/bxi/navigation-web/imports`，所选地图和临时执行路线 ID 保存在 `/var/lib/bxi/navigation-web/settings.json`。
 
+## 抓取与控制器接口
+
+- 进入模型部署状态后，通过已有的 `GET /info` 获取本次会话的 `profile_spec.state_names`、`table_grasp_carry` 和 `table_grasp_carry_sequence`。关节顺序来自当前连接的部署端。等待部署就绪时核对任务所需的能力，网页空闲时只反映本地配置是否存在。
+- 采集进程从 `/model_deployment/control` 读取原始状态，任务按协商顺序保存 `grasp_pose.json` 中的 `joints_rad` 和 `gripper_open_fraction`。插件无需导入模型部署源码。
+- `start.sh` 向 ROS 包索引加入主控和 SLAM 的安装前缀。运动学读取 `bxi_example_py_elf3` 的 `data/urdf/elf3.urdf` 与 `data/mujoco_simulation/elf3.xml`。导航监控程序和配置从 `nav` 包定位。更新主控后要确认 URDF 已随包安装。
+
 ## 本地接口
 
 所有写接口都需 `X-CSRF-Token`，从 `GET /api/session` 取得；网页已自动处理。
@@ -73,6 +79,7 @@ sudo systemctl disable --now bxi-navigation-web.service
 
 ```bash
 source /opt/bxi/bxi_ros2_pkg/setup.bash
+export AMENT_PREFIX_PATH=/opt/bxi/bxi_rl_controller_ros2_example:/opt/bxi/bxi_rc_slam/install:$AMENT_PREFIX_PATH
 export PYTHONPATH=/opt/bxi/bxi_rl_controller_ros2_example/lib/python3.10/site-packages:$PYTHONPATH
 PYTHONNOUSERSITE=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -B -m pytest -q -p no:cacheprovider tests
 .venv/bin/python tests/browser_flow_check.py

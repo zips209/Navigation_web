@@ -161,13 +161,14 @@ class GraspTask:
                 raise RuntimeError(f"机器人部署状态无法接入：{state.get('phase')}，occupied={state.get('occupied')}")
             if (state.get("active") is True and self.config.get("delivery")
                     and state.get("table_grasp_carry") is not True):
-                raise RuntimeError("当前机器人 Mod 缺少搬运模式，请安装插件生成的备份版部署包")
+                raise RuntimeError("当前机器人部署接口未提供搬运模式")
             if (state.get("active") is True and self.config.get("carry_preparation")
                     and state.get("table_grasp_carry_sequence") is not True):
                 raise RuntimeError("当前搬运 Mod 缺少回初始姿态、下放和平视的顺序动作")
             return state.get("active") is True and state.get("phase") == "ready"
 
-        await after(info, ready, self.config["bxi"]["deployment_timeout_s"], "机器人部署复位")
+        info_state = await after(info, ready, self.config["bxi"]["deployment_timeout_s"], "机器人部署复位")
+        self.state_names = info_state["profile_spec"]["state_names"]
 
     async def execute(self):
         destination = None
@@ -222,6 +223,10 @@ class GraspTask:
     async def record_grasp_pose(self, owned):
         self.result["stage"] = "record_grasp_pose"
         pose = await self.capture(self.config, owned[0], owned[1], self.result["requests"]["stop"], pose_only=True)
+        # Use the field order advertised by the deployment that accepted this task.
+        values = pose.pop("state")
+        pose["joints_rad"] = dict(zip(self.state_names[:-2], values[:-2], strict=True))
+        pose["gripper_open_fraction"] = dict(zip(self.state_names[-2:], values[-2:], strict=True))
         path = self.directory / "grasp_pose.json"
         temporary = path.with_suffix(".tmp")
         temporary.write_text(json.dumps(pose, ensure_ascii=False, indent=2) + "\n")
