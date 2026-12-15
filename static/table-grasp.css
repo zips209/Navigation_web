@@ -1,0 +1,8 @@
+#table-grasp-panel { margin-top: 16px; padding-top: 14px; border-top: 1px solid #8293b64d; }
+#table-grasp-panel h3 { margin: 0 0 8px; font-size: 14px; }
+#table-grasp-panel .action-pair { margin-top: 8px; }
+#table-grasp-panel p { margin: 5px 0 0; line-height: 1.4; overflow-wrap: anywhere; }
+#table-grasp-phase { font-weight: 650; }
+#table-grasp-robot, #table-grasp-feedback { font-size: 12px; }
+#table-grasp-feedback:empty { display: none; }
+.table-grasp-error { color: #e69a57; }

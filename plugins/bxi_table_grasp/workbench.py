@@ -1,0 +1,343 @@
+"""Robot-local integration for the BXI navigation workbench."""
+
+import asyncio
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+import json
+import logging
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import threading
+import time
+from uuid import uuid4
+
+import httpx
+
+from .navigation import BxiNavigation
+from .retreat import REVERSE_COMMAND, reverse_monitor, reverse_steps
+from .task import GraspTask
+
+
+NAVIGATION_VELOCITY_TOPICS = (
+    REVERSE_COMMAND, "/cmd_vel", "/cmd_vel_safe", "/motion_commands",
+    "/hardware/state_machine_info", "/bxi/control/ownership",
+    "/nav/odom", "/nav/obstacle_state", "/nav/status",
+)
+
+
+class SingleGoalFailed(RuntimeError):
+    pass
+
+
+class WorkbenchNavigation(BxiNavigation):
+    def __init__(self, client, adapter, config, plan_id):
+        local = adapter.client
+        super().__init__(client, {**config, "user_id": local.user_id, "sn": local.sn}, local.host, local._key)
+        self.adapter = adapter
+        self.plan_id = plan_id
+
+    async def wait_for_table(self):
+        await self.wait_for_single_goal(
+            "桌前导航", lambda: self.adapter.command("demo_navigate", {"plan_id": self.plan_id}))
+
+    async def wait_for_single_goal(self, label, submit, *, deadline=None, map_id=None):
+        adapter = self.adapter
+        with adapter.lock:
+            epoch = adapter._estop_epoch
+            stamp_before = max(adapter.nav.get("stamp_ms") or 0, time.time_ns() // 1_000_000)
+            adapter.nav_updates.clear()
+        submitted = asyncio.create_task(asyncio.to_thread(submit))
+        try:
+            await asyncio.shield(submitted)
+            if deadline is None:
+                deadline = time.monotonic() + self.config["arrival_timeout_s"]
+            accepted = False
+            while time.monotonic() < deadline:
+                with adapter.lock:
+                    if (adapter.estop_active or adapter._estop_epoch != epoch
+                            or adapter.control_state.get("manual")
+                            or adapter.runtime.get("localized") is not True
+                            or (map_id is not None and adapter.runtime.get("active_map_id") != map_id)):
+                        raise RuntimeError(f"{label}已被急停、手柄接管或定位中断")
+                    updates = tuple(adapter.nav_updates)
+                    adapter.nav_updates.clear()
+                for nav in updates:
+                    if (nav.get("stamp_ms") or 0) <= stamp_before:
+                        continue
+                    state = nav.get("state")
+                    # The gateway may cancel the previous goal before starting this one.
+                    if state in ("starting", "pursuing", "navigating", "blocked"):
+                        accepted = True
+                    elif accepted and state == "succeeded":
+                        return
+                    elif accepted and state == "failed":
+                        raise SingleGoalFailed(f"{label}未完成：{nav.get('error_code') or state}")
+                    elif accepted and state in ("canceled", "paused"):
+                        raise RuntimeError(f"{label}未完成：{nav.get('error_code') or state}")
+                await asyncio.sleep(.15)
+            raise TimeoutError(f"等待{label}到达超时" if accepted else f"BXI 尚未确认新的{label}目标")
+        except SingleGoalFailed:
+            # The navigation gateway has already terminated this goal.
+            raise
+        except BaseException:
+            try:
+                await submitted
+                await asyncio.to_thread(adapter._post_navigation, "/api/v1/nav/cancel", {})
+            except Exception as exc:
+                adapter.note(f"结束{label}请求异常：{exc}", "warning")
+            raise
+
+    async def resolve_delivery(self, names):
+        map_id, route_id, waypoint = await self.resolve_delivery_waypoint(names)
+        goal = self.adapter.pose_args({"x": waypoint["x"], "y": waypoint["y"],
+                                       "yaw": waypoint.get("heading", 0)})
+        return {"map_id": map_id, "route_id": route_id, "goal": goal}
+
+    def start_delivery_goal(self, target):
+        adapter = self.adapter
+        with adapter.commands:
+            with adapter.lock:
+                if (adapter.estop_active or adapter._has_task()
+                        or adapter.control_state.get("manual") or adapter.control_state.get("stick_active")):
+                    raise RuntimeError("有其他导航任务、急停或手柄接管，无法下发搬运目标")
+            return adapter.start_navigation("navigate", {"map_id": target["map_id"], "goals": [target["goal"]]})
+
+    async def run_delivery(self, target, *, on_retry=None):
+        map_id = target["map_id"]
+        await self.wait_for_delivery_localization(map_id)
+        deadline = time.monotonic() + self.config["arrival_timeout_s"]
+
+        def submit():
+            return self.start_delivery_goal(target)
+
+        try:
+            await self.wait_for_single_goal("搬运单点导航", submit, deadline=deadline, map_id=map_id)
+        except SingleGoalFailed:
+            if time.monotonic() >= deadline:
+                raise
+            if on_retry is not None:
+                on_retry()
+            await self.wait_for_single_goal("搬运单点导航", submit, deadline=deadline, map_id=map_id)
+
+    @asynccontextmanager
+    async def retreat_action(self, map_id):
+        adapter = self.adapter
+        if adapter.ownership is None:
+            raise RuntimeError("主控 ROS 连接不可用，无法后退")
+        await self.wait_for_delivery_localization(map_id)
+        with adapter.lock:
+            epoch = adapter._estop_epoch
+
+        def check_control():
+            with adapter.lock:
+                if (adapter.estop_active or adapter._estop_epoch != epoch
+                        or adapter.control_state.get("manual") or adapter.control_state.get("stick_active")
+                        or adapter._has_task()
+                        or adapter.runtime.get("active_map_id") != map_id
+                        or adapter.runtime.get("localized") is not True):
+                    raise RuntimeError("后退被急停、其他导航、手柄接管或定位中断")
+
+        async def move(steps, report):
+            check_control()
+            node = adapter.ownership.node
+            async with reverse_monitor(node, check_control) as check_monitor:
+                return await reverse_steps(node, check_monitor, steps, report)
+
+        yield move
+
+    async def http_request(self, method, path, payload=None):
+        return await asyncio.to_thread(self.adapter.api, method, path, payload)
+
+
+async def capture_on_robot(config, connection, session, stop_id, *, pose_only=False):
+    timeout = config["camera_timeout_s"]
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, str(Path(__file__).with_name("capture.py")), connection, session, str(stop_id), str(timeout),
+        config["camera_topics"]["head"], config["camera_topics"]["right"],
+        *(["--pose-only"] if pose_only else []),
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    try:
+        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout + 4)
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+    if process.returncode:
+        detail = stderr.decode(errors="replace").strip().splitlines()
+        raise RuntimeError(f"机器人取帧失败：{detail[-1] if detail else process.returncode}")
+    return json.loads(stdout)
+
+
+@dataclass
+class Job:
+    identifier: str
+    target: str
+    cancel: threading.Event
+
+
+class WorkbenchGrasp:
+    def __init__(self, adapter, config_path):
+        self.adapter = adapter
+        self.config_path = config_path
+        self.lock = threading.Lock()
+        self.job = None
+        self.progress = {"stage": "idle"}
+        self.deployment = None
+        if adapter.ownership:
+            from rclpy.qos import QoSProfile
+            from std_msgs.msg import String
+
+            self.deployment_subscription = adapter.ownership.node.create_subscription(
+                String, "/model_deployment/control", self.receive_deployment, QoSProfile(depth=1))
+
+    def receive_deployment(self, message):
+        try:
+            status = json.loads(message.data)
+        except ValueError:
+            return
+        if not isinstance(status, dict):
+            return
+        phase = status.get("phase")
+        with self.lock:
+            self.deployment = (time.monotonic(), {
+                "connection": "connected" if status.get("connected") else "disconnected",
+                "phase": phase, "running": phase == "running",
+            }) if status.get("active") else None
+
+    def installed(self):
+        mod = Path("/opt/bxi/mods/com.bxi.model_deployment/carry_state.py")
+        if not self.config_path.is_file():
+            return "网页抓取配置尚未部署"
+        if not mod.is_file():
+            return "机器人尚未安装搬运版部署 Mod"
+        return ""
+
+    def snapshot(self):
+        with self.lock:
+            result = {**self.progress, "active": self.job is not None, "unavailable": self.installed()}
+            deployment = self.deployment
+        with self.adapter.lock:
+            adapter = self.adapter
+            gait = adapter.gait if time.monotonic() - adapter.gait_received < 2.0 else None
+            result.update(gait=gait, nav=adapter.nav.get("state") if adapter.ws_connected else None,
+                          tour=adapter.tour.get("state") if adapter.bridge else None,
+                          estop=adapter.estop_active, manual=bool(adapter.control_state.get("manual")))
+        if gait and gait["name"] == "com.bxi.model_deployment/deployment":
+            if deployment and time.monotonic() - deployment[0] < 2:
+                result["robot"] = dict(deployment[1])
+            elif not result["active"]:
+                result["robot"] = {}
+        else:
+            result["robot"] = {}
+        return result
+
+    def start(self, body):
+        plan_id = body.get("plan_id")
+        blocker = self.installed()
+        if blocker:
+            raise ValueError(blocker)
+        config = json.loads(self.config_path.read_text())
+        if preparation := config.get("carry_preparation"):
+            steps = preparation.get("retreat_steps")
+            if type(steps) is not int or steps <= 0:
+                raise ValueError("搬运准备需要配置实际后退步数")
+        target = body.get("target", config.get("target") or "桌面物体")
+        if not isinstance(target, str) or not target.strip():
+            raise ValueError("目标物品描述不能为空")
+        with self.adapter.lock:
+            plan = self.adapter.demo_plan
+            if not plan or not plan_id or plan["id"] != plan_id:
+                raise ValueError("请先扫描并预览当前桌前目标")
+            if self.adapter.estop_active or self.adapter._has_task() or self.adapter.control_state.get("stick_active"):
+                raise ValueError("请先结束当前任务或解除接管")
+        with self.lock:
+            if self.job is not None:
+                raise ValueError("已有抓取任务正在执行")
+            job = Job(uuid4().hex, target.strip(), threading.Event())
+            self.job = job
+            self.progress = {"stage": "starting", "task_id": job.identifier, "target": job.target}
+        threading.Thread(target=self.run, args=(job, config, plan_id), daemon=True).start()
+        return self.snapshot()
+
+    def cancel(self):
+        with self.lock:
+            if self.job:
+                self.job.cancel.set()
+        return self.snapshot()
+
+    def run(self, job, config, plan_id):
+        result = {"stage": "starting", "task_id": job.identifier, "target": job.target, "requests": {}}
+        directory = self.adapter.data_root / "table-grasp" / job.identifier
+        recording = None
+        try:
+            directory.mkdir(parents=True)
+            try:
+                recording = subprocess.Popen(
+                    ["ros2", "bag", "record", "-o", str(directory / "navigation-velocity"),
+                     *NAVIGATION_VELOCITY_TOPICS],
+                    stdin=subprocess.DEVNULL, start_new_session=True)
+            except OSError:
+                logging.exception("无法为抓取任务 %s 启动导航速度记录", job.identifier)
+            asyncio.run(self.execute(job, {**config, "target": job.target}, plan_id, result, directory))
+        except asyncio.CancelledError:
+            result["error"] = "任务已取消"
+            result["stage"] = "canceled"
+        except Exception as exc:
+            result["error"] = str(exc)
+        finally:
+            if recording is not None:
+                recording.send_signal(signal.SIGINT)
+            try:
+                (directory / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+            except OSError as exc:
+                result.setdefault("error", str(exc))
+            self.publish(result)
+            with self.lock:
+                self.job = None
+            if recording is not None and (exit_code := recording.wait()) != 0:
+                logging.warning("抓取任务 %s 的导航速度记录退出码为 %s", job.identifier, exit_code)
+
+    def publish(self, result, robot=None):
+        fields = ("stage", "task_id", "target", "model_id", "model_source", "attempt", "decision", "reason", "error",
+                  "grasp_pose")
+        payload = {field: result[field] for field in fields if field in result}
+        delivery = result.get("delivery") or {}
+        payload["delivery_status"] = delivery.get("status")
+        payload["delivery_retried"] = delivery.get("retried", False)
+        if "retreated_m" in delivery:
+            payload["retreated_m"] = delivery["retreated_m"]
+        if "retreat_steps" in delivery:
+            payload["retreat_steps"] = delivery["retreat_steps"]
+            payload["retreated_steps"] = delivery["retreated_steps"]
+        with self.lock:
+            payload["robot"] = dict(robot) if robot is not None else self.progress.get("robot", {})
+            self.progress = payload
+
+    async def execute(self, job, config, plan_id, result, directory):
+        key = Path(config["deployment_key_file"]).read_text().strip()
+
+        async def verifier(client, config, evidence):
+            response = await client.post(config["inference_url"].rstrip("/") + "/api/v1/grasp-verify",
+                                         headers={"X-Shared-Key": key}, timeout=config["qwen_timeout_s"] + 5,
+                                         json={"target": job.target, **{name: evidence[name]["jpeg"]
+                                                                       for name in ("head", "right")}})
+            return response.raise_for_status().json()
+
+        async with httpx.AsyncClient(timeout=5, trust_env=False) as client:
+            navigation = WorkbenchNavigation(client, self.adapter, config["bxi"], plan_id)
+            task = GraspTask(client, navigation, config, key, result, directory, capture=capture_on_robot, verifier=verifier)
+            execution = asyncio.create_task(task.execute())
+            try:
+                while not execution.done():
+                    self.publish(result, task.robot_status)
+                    with self.adapter.lock:
+                        preempted = self.adapter.estop_active or bool(self.adapter.control_state.get("stick_active"))
+                    if job.cancel.is_set() or preempted:
+                        execution.cancel()
+                        break
+                    await asyncio.wait((execution,), timeout=.2)
+                await execution
+            finally:
+                self.publish(result, task.robot_status)

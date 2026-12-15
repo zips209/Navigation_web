@@ -1,0 +1,153 @@
+"""Find the small pedestal table in current registered lidar scans and plan a facing approach."""
+import json
+import math
+import threading
+
+import numpy as np
+from scipy.optimize import brentq
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
+from scipy.spatial import ConvexHull, cKDTree
+
+from ground import floor_plane
+
+
+class InsufficientTableScan(ValueError):
+    """More views of the current scene may resolve this match."""
+
+
+def match_table(frames):
+    if not frames:
+        raise ValueError('本次未收到已对齐的实时雷达点云，请检查雷达和定位。')
+    points = np.concatenate(frames)
+    # A voxel gets one vote even when many scans observe the same surface.
+    _, keep = np.unique(np.floor(points / .03).astype(np.int32), axis=0, return_index=True)
+    points = points[np.sort(keep)]
+    plane = floor_plane(points)
+    if plane is None:
+        raise InsufficientTableScan('这次扫描未识别出地面，请让雷达同时看到地面和小桌。')
+    height = points[:, 2] - (points[:, :2] @ plane[:2] + plane[2])
+    # The observed top is about 0.75 m high and 0.7 x 0.8 m across.
+    band = points[(height > .65) & (height < .85)]
+    if len(band) < 14:
+        raise InsufficientTableScan('当前扫描中未匹配到小桌台面。')
+    distances, indices = cKDTree(points).query(band, k=14)
+    neighbors = points[indices]
+    neighbors -= neighbors.mean(axis=1, keepdims=True)
+    values, vectors = np.linalg.eigh(neighbors.transpose(0, 2, 1) @ neighbors)
+    flat = band[(abs(vectors[:, 2, 0]) > .93) & (values[:, 0] < .13 * values[:, 1])
+                & (distances[:, -1] < .38)]
+    pairs = cKDTree(flat * [1, 1, 3]).query_pairs(.25, output_type='ndarray')
+    edges = coo_matrix((np.ones(len(pairs)), pairs.T), shape=(len(flat), len(flat)))
+    count, labels = connected_components(edges, directed=False)
+    matches = []
+    for label in range(count):
+        top = flat[labels == label]
+        if len(top) < 14:
+            continue
+        axes = np.linalg.eigh(np.cov(top[:, :2].T))[1]
+        width, length = np.sort(np.ptp(top[:, :2] @ axes, axis=0))
+        if not (.50 <= width <= .95 and .60 <= length <= 1.05):
+            continue
+        center = top[:, :2].mean(axis=0)
+        radius = np.linalg.norm(points[:, :2] - center, axis=1)
+        support = radius[(radius < width / 2) & (height > .15) & (height < .60)]
+        if not len(support) or np.median(support) > width / 3:
+            continue
+        matches.append(dict(x=float(center[0]), y=float(center[1]),
+                            height=float(np.median(top[:, 2]) - center @ plane[:2] - plane[2]),
+                            width=float(width), length=float(length),
+                            outline=top[ConvexHull(top[:, :2]).vertices, :2].tolist()))
+    if not matches:
+        raise InsufficientTableScan('当前扫描中未找到小桌，请让雷达看到桌面和桌柱后重新匹配。')
+    if len(matches) > 1:
+        raise ValueError('当前扫描中有多张相似的小桌，无法确定目标。')
+    return matches[0]
+
+
+TABLE_EDGE_DISTANCE = 0.30
+
+
+def nearest_edge(outline, point):
+    starts = np.asarray(outline)
+    segments = np.roll(starts, -1, axis=0) - starts
+    fraction = np.sum((point - starts) * segments, axis=1) / np.sum(segments**2, axis=1)
+    projections = starts + np.clip(fraction, 0, 1)[:, None] * segments
+    return projections[np.argmin(np.linalg.norm(point - projections, axis=1))]
+
+
+def imu_edge_distance(outline, position):
+    """Horizontal distance from the IMU origin to the scanned convex tabletop."""
+    polygon = np.asarray(outline)
+    edges = np.roll(polygon, -1, axis=0) - polygon
+    relative = position - polygon
+    if np.all(edges[:, 0]*relative[:, 1] >= edges[:, 1]*relative[:, 0]):
+        return 0.
+    return float(np.linalg.norm(position - nearest_edge(polygon, position)))
+
+
+def approach_goal(table, robot, plan, resolution):
+    center = np.array([table['x'], table['y']])
+    polygon = np.asarray(table['outline'])
+    outer = np.linalg.norm(polygon-center, axis=1).max() + 2 * TABLE_EDGE_DISTANCE
+    bearing = math.atan2(robot['y'] - table['y'], robot['x'] - table['x'])
+    for offset in (0, 1, -1, 2, -2, 3, -3, 4):
+        angle = bearing + offset * math.pi / 4
+        direction = np.array([math.cos(angle), math.sin(angle)])
+        radius = brentq(lambda r: imu_edge_distance(polygon, center + r*direction) - TABLE_EDGE_DISTANCE,
+                        0, outer)
+        x, y = center + radius * direction
+        yaw = math.atan2(table['y'] - y, table['x'] - x)
+        end = plan(x, y, yaw)
+        # Smac returns cell centers. A fallback farther away does not establish
+        # reachability of this target. Keep the exact metric pose for navigation.
+        if end is not None and math.dist(end, (x, y)) <= resolution / math.sqrt(2) + 1e-6:
+            return dict(x=float(x), y=float(y), yaw=yaw)
+    raise ValueError('规划器未找到 IMU 距最近桌沿 0.30 米的可达目标。')
+
+
+class DemoPlanner:
+    def __init__(self, node):
+        from nav2_msgs.action import ComputePathToPose
+        from rclpy.action import ActionClient
+        from rcl_interfaces.srv import GetParameters
+        self.parameters = node.create_client(GetParameters, '/local_costmap/local_costmap/get_parameters')
+        self.action = ComputePathToPose
+        self.client = ActionClient(node, ComputePathToPose, '/compute_path_to_pose')
+
+    @staticmethod
+    def response(future, timeout):
+        done = threading.Event()
+        future.add_done_callback(lambda _: done.set())
+        if not done.wait(timeout):
+            raise ValueError('全局规划器未返回结果，请检查导航服务后重试。')
+        return future.result()
+
+    def footprint(self):
+        from rcl_interfaces.srv import GetParameters
+        if not self.parameters.wait_for_service(timeout_sec=3):
+            raise ValueError('无法读取导航使用的机身轮廓。')
+        result = self.response(self.parameters.call_async(GetParameters.Request(names=['footprint'])), 3)
+        return json.loads(result.values[0].string_value)
+
+    def plan(self, x, y, yaw):
+        from action_msgs.msg import GoalStatus
+        if not self.client.wait_for_server(timeout_sec=3):
+            raise ValueError('全局规划器尚未就绪。')
+        request = self.action.Goal()
+        request.goal.header.frame_id = 'map'
+        request.goal.pose.position.x = x
+        request.goal.pose.position.y = y
+        request.goal.pose.orientation.z = math.sin(yaw / 2)
+        request.goal.pose.orientation.w = math.cos(yaw / 2)
+        request.planner_id = 'SmacPlanner'
+        request.use_start = False
+        # The ownership node already spins on a separate executor thread.
+        handle = self.response(self.client.send_goal_async(request), 5)
+        if not handle.accepted:
+            raise ValueError('全局规划器未受理路径请求。')
+        result = self.response(handle.get_result_async(), 10)
+        if result.status == GoalStatus.STATUS_SUCCEEDED and result.result.path.poses:
+            endpoint = result.result.path.poses[-1].pose.position
+            return endpoint.x, endpoint.y
+        return None

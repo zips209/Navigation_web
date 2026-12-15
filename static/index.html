@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>BXI 导航工作台</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+  <script src="/library.js" defer></script>
+  <link rel="stylesheet" href="/table-grasp.css">
+  <script src="/table-grasp.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <b class="brand-mark" aria-hidden="true">BXI</b>
+        <span class="brand-title">导航工作台</span>
+      </div>
+      <nav class="view-tabs" aria-label="视图切换">
+        <button type="button" id="nav-live-tab" class="tab-btn active">实时导航</button>
+        <button type="button" id="nav-library-tab" class="tab-btn">地图库 <span id="nav-library-count" class="tab-count">0</span></button>
+        <button type="button" id="nav-demo-tab" class="tab-btn">demo</button>
+      </nav>
+    </div>
+
+    <div class="topbar-right">
+      <div class="status-pill">
+        <div class="status">
+          <i id="led" aria-hidden="true"></i>
+          <span id="mode" role="status" aria-live="polite">连接中</span>
+        </div>
+        <span class="status-sep" aria-hidden="true"></span>
+        <span id="connection">等待机器人</span>
+      </div>
+
+      <button type="button" id="stop-services" class="danger-subtle topbar-stop" disabled>关闭服务</button>
+    </div>
+  </header>
+
+  <main id="navigation-panel" class="gcs-stage" aria-label="导航与地图">
+    <div id="viewport">
+      <canvas id="map-gl" aria-hidden="true"></canvas>
+      <canvas id="map" tabindex="0" aria-label="地图视口"></canvas>
+      <div id="map-menu" role="group" aria-label="视口操作" hidden>
+        <button id="focus-point">以选中位置为中心</button>
+        <button id="fit-map">显示全图</button>
+      </div>
+      <div id="empty">
+        <svg class="empty-icon" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <circle cx="32" cy="32" r="24" stroke="currentColor" stroke-width="1.5" stroke-dasharray="4 4" opacity=".45"/>
+          <circle cx="32" cy="32" r="14" stroke="currentColor" stroke-width="1.5" opacity=".7"/>
+          <path d="M32 6v10M32 48v10M6 32h10M48 32h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" opacity=".55"/>
+          <path d="M32 22l7 16-7-4-7 4 7-16Z" fill="currentColor" opacity=".88"/>
+        </svg>
+        <b>加载一张地图</b>
+      </div>
+      <div class="legend">
+        <span class="legend-item"><span class="dot map-dot"></span>地图</span>
+        <span class="legend-item"><span class="dot live-dot"></span>实时点云</span>
+        <span class="legend-item"><span class="dot robot-dot"></span>机器人</span>
+      </div>
+      <div id="gesture"></div>
+    </div>
+
+    <!-- Top-Left Floating HUD: Map Info + Telemetry + Notice -->
+    <div class="hud-top-left">
+      <div class="hud-telemetry-bar">
+        <div class="hud-map-meta">
+          <b id="map-title">地图视图</b>
+          <small id="cloud-count">等待地图</small>
+        </div>
+        <span class="hud-divider" aria-hidden="true"></span>
+        <div class="telemetry">
+          <div class="metric-item"><small>主控步态</small><b id="gait">等待反馈</b></div>
+          <div class="metric-item"><small>定位</small><b id="localization">待定位</b></div>
+          <div class="metric-item"><small>位置</small><b id="position">—</b></div>
+          <div class="metric-item"><small>延迟</small><b id="age">—</b></div>
+          <div class="metric-item"><small>进度</small><b id="progress">暂无任务</b></div>
+        </div>
+      </div>
+      <div id="notice" role="status">加载地图或开始建图时，会自动启动导航与雷达。</div>
+    </div>
+
+    <!-- Top-Right (Left of Drawer) Floating Map Tools -->
+    <div class="hud-map-tools">
+      <div class="segmented" role="group" aria-label="视图维度">
+        <button id="two-d" class="selected">2D</button>
+        <button id="three-d">3D</button>
+      </div>
+      <button id="fit" class="hud-btn">适配</button>
+      <button id="follow" class="hud-btn">跟随</button>
+      <details id="layer-popover" class="layer-popover">
+        <summary class="hud-btn">图层</summary>
+        <div class="layer-card">
+          <div class="layer-card-title">图层与点云显示</div>
+          <label class="layer-toggle"><input type="checkbox" id="layer-height" checked><span>Z 轴高度着色</span></label>
+          <label class="layer-toggle"><input type="checkbox" id="layer-map" checked><span>静态地图点云</span></label>
+          <label class="layer-toggle"><input type="checkbox" id="layer-live" checked><span>实时激光点云</span></label>
+          <label class="layer-toggle"><input type="checkbox" id="layer-live-boost"><span>实时点云对齐高亮</span></label>
+          <label class="layer-toggle"><input type="checkbox" id="layer-grid" checked><span>空间网格与坐标轴</span></label>
+          <label class="layer-toggle"><input type="checkbox" id="layer-trajectory" checked><span>历史轨迹拖尾</span></label>
+          <label class="layer-toggle"><input type="checkbox" id="layer-footprint" checked><span>机器人机身轮廓</span></label>
+          <div class="layer-slider">
+            <div class="layer-slider-head"><span>点云尺寸</span><b id="point-size-val">2.2 px</b></div>
+            <input type="range" id="point-size" min="1.2" max="4.5" step="0.2" value="2.2">
+          </div>
+          <button type="button" id="reset-view" class="full-btn">重置视角</button>
+        </div>
+      </details>
+      <button type="button" id="toggle-drawer" class="hud-btn drawer-toggle" aria-expanded="true">收起</button>
+    </div>
+
+    <!-- Bottom-Center Floating Execution Dock -->
+    <div class="execution-dock" aria-label="执行控制">
+      <div class="dock-status-row">
+        <p id="navigation-hint" role="status" aria-live="polite">完成重定位后可执行。</p>
+        <span id="pause-feedback" role="status" hidden></span>
+        <button type="button" id="clear-estop" class="clear-estop-btn" hidden>解除急停</button>
+      </div>
+      <div class="dock-actions">
+        <button id="demo-go" class="primary" hidden>确认并前往桌前</button>
+        <button id="execute" class="primary">开始执行</button>
+        <button id="resume">恢复导航</button>
+        <button id="cancel" class="danger">结束执行</button>
+        <span class="dock-sep" aria-hidden="true"></span>
+        <button type="button" id="pause" class="estop-btn" aria-label="请求暂停导航">■ 导航急停</button>
+      </div>
+    </div>
+
+    <!-- Right Floating Glass Control Panel -->
+    <aside id="control-drawer" class="control-drawer" aria-label="地图与路线控制">
+      <section id="demo-tools" class="drawer-section" hidden>
+        <h2>小桌导航</h2>
+        <button id="demo-load" class="accent-outline full-btn">加载 demo 并自动定位</button>
+        <p id="demo-location" role="status"></p>
+        <button id="demo-plan" class="full-btn">扫描并预览目标</button>
+        <p id="demo-target" role="status"></p>
+        <div id="table-grasp-panel" aria-label="抓取与搬运">
+          <h3>抓取与搬运</h3>
+          <div class="row action-pair">
+            <button type="button" id="table-grasp-cancel" class="danger" hidden>结束抓取任务</button>
+          </div>
+          <p id="table-grasp-phase" role="status">正在连接状态</p>
+          <p id="table-grasp-robot"></p>
+          <p id="table-grasp-feedback" role="status"></p>
+        </div>
+      </section>
+      <section class="drawer-section">
+        <h2><span class="step-badge">01</span><span>地图</span></h2>
+        <div class="inline-field">
+          <select id="maps" aria-label="已保存地图"><option value="">暂无地图</option></select>
+          <button id="select-map" class="accent-outline compact-btn">加载</button>
+        </div>
+        <small id="map-detail" class="sr-only">请选择地图</small>
+        <details class="accordion">
+          <summary>新建地图</summary>
+          <div class="accordion-body">
+            <button id="mapping">开始建图</button>
+            <input id="map-name" aria-label="新地图名称" placeholder="输入新地图名称" maxlength="80">
+            <button id="save-map" class="accent-outline">结束并保存地图</button>
+          </div>
+        </details>
+      </section>
+
+      <section class="drawer-section">
+        <h2><span class="step-badge">02</span><span>重定位</span></h2>
+        <div class="row action-pair">
+          <button id="pick-location">标记位置</button>
+          <button id="relocate" class="primary">重定位</button>
+        </div>
+        <small id="pose-summary" class="pose-chip">尚未标记</small>
+        <details class="accordion">
+          <summary>输入坐标与朝向</summary>
+          <div class="accordion-body">
+            <select id="coordinate-kind" aria-label="用途">
+              <option value="location">机器人初始位置</option>
+              <option value="goal">目标 / 路线点</option>
+            </select>
+            <div class="coordinates">
+              <label>X（米）<input id="coordinate-x" type="number" step="any" value="0"></label>
+              <label>Y（米）<input id="coordinate-y" type="number" step="any" value="0"></label>
+              <label class="coord-yaw">朝向（度）<input id="coordinate-yaw" type="number" step="any" value="0"></label>
+            </div>
+            <button id="coordinate-apply">标记坐标</button>
+          </div>
+        </details>
+      </section>
+
+      <section class="drawer-section">
+        <h2><span class="step-badge">03</span><span>路线与标点</span></h2>
+        <div class="inline-field">
+          <select id="navigation-type" aria-label="导航方式">
+            <option value="single">单点导航</option>
+            <option value="multi">多点导航</option>
+          </select>
+          <button id="pick-goal" class="compact-btn">标目标</button>
+          <button id="pick-route" class="compact-btn" hidden>连标点</button>
+        </div>
+        <button id="stop-picking" class="warning full-btn" hidden>结束标记</button>
+        <p id="route-summary"></p>
+        <ol id="waypoints"></ol>
+
+        <div class="sub-divider"></div>
+        <div class="inline-field">
+          <input id="route-name" aria-label="路线名称" maxlength="80" placeholder="路线名称">
+          <button id="save-waypoints" class="compact-btn">保存</button>
+          <button id="clear-waypoints" class="compact-btn">新建</button>
+        </div>
+        <div class="inline-field">
+          <select id="saved-routes" aria-label="已保存路线"><option value="">暂无路线</option></select>
+          <button id="load-waypoints" class="compact-btn">加载</button>
+        </div>
+      </section>
+
+      <details class="event-panel accordion">
+        <summary>运行记录</summary>
+        <div id="events"></div>
+      </details>
+    </aside>
+  </main>
+
+  <section id="library-panel" hidden aria-label="地图文件库">
+    <div class="library-shell">
+      <div class="library-heading">
+        <div class="library-title-wrap">
+          <h1>地图库 <span id="library-count">0</span></h1>
+          <p id="library-coverage">正在扫描本机地图</p>
+        </div>
+        <div class="row library-controls">
+          <input id="library-search" type="search" aria-label="搜索地图" placeholder="搜索地图名称…">
+          <button id="library-refresh">刷新</button>
+          <button id="library-import" class="accent-outline">导入 PCD</button>
+          <input id="library-files" type="file" accept=".pcd" multiple hidden>
+        </div>
+      </div>
+      <div id="library-cards"></div>
+      <p id="library-message" role="status" aria-live="polite"></p>
+      <details class="accordion library-sources-panel">
+        <summary>地图来源</summary>
+        <div id="library-sources"></div>
+      </details>
+    </div>
+    <button type="button" id="estop-float" class="estop-btn estop-float" aria-label="请求暂停导航">■ 导航急停</button>
+  </section>
+</body>
+</html>

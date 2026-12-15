@@ -1,0 +1,208 @@
+import math
+from pathlib import Path
+import sys
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from demo_table import approach_goal, imu_edge_distance
+import numpy as np
+
+
+FOOTPRINT = [[-.08,-.14],[.383,-.14],[.383,.14],[-.08,.14]]
+
+
+@pytest.mark.parametrize('bearing', [0, math.pi / 2, math.pi, -math.pi / 2])
+def test_approach_tries_robot_side_then_faces_table_from_reachable_side(bearing):
+    table = dict(x=2., y=-1., outline=[[1.6,-1.3],[2.4,-1.3],[2.4,-.7],[1.6,-.7]])
+    robot = dict(x=2 + 5 * math.cos(bearing), y=-1 + 5 * math.sin(bearing))
+    candidates = []
+
+    def planner(x, y, yaw):
+        candidates.append((x, y))
+        if len(candidates) == 2:
+            return x + .02, y  # Nav2 may return a nearby free cell.
+
+    goal = approach_goal(table, robot, planner, .05)
+    radius = (.7 if abs(math.cos(bearing)) > .5 else .6)
+    assert candidates[0] == pytest.approx((2 + radius * math.cos(bearing), -1 + radius * math.sin(bearing)))
+    assert (goal['x'], goal['y']) == candidates[1]
+    point = np.array(candidates[1])
+    assert imu_edge_distance(table['outline'], point) == pytest.approx(.3)
+    assert goal['yaw'] == pytest.approx(math.atan2(-1 - goal['y'], 2 - goal['x']))
+
+
+def test_no_goal_when_no_side_is_reachable():
+    with pytest.raises(ValueError, match='可达目标'):
+        approach_goal(dict(x=0., y=0., outline=[[-.4,-.3],[.4,-.3],[0,.3]]), dict(x=1., y=0.), lambda x,y,yaw: (x+.2,y), .05)
+
+
+def test_match_table_uses_the_present_table_and_handles_ambiguous_scans():
+    import numpy as np
+    from demo_table import match_table
+
+    x, y = np.mgrid[-3:3:.09, -3:3:.09]
+    floor = np.column_stack([x.ravel(), y.ravel(), np.zeros(x.size)])
+    x, y = np.mgrid[-.36:.37:.04, -.4:.41:.04]
+    top = np.column_stack([x.ravel(), y.ravel(), np.full(x.size, .75)])
+    angle, z = np.mgrid[0:2*math.pi:.3, .08:.7:.05]
+    column = np.column_stack([.07*np.cos(angle.ravel()), .07*np.sin(angle.ravel()), z.ravel()])
+    table = np.vstack([top, column])
+    for cx, cy in [(-1, 1), (2, -2)]:
+        scene = np.vstack([floor, table + [cx, cy, 0]])
+        result = match_table([scene[i::4] for i in range(4)])
+        assert (result['x'], result['y']) == pytest.approx((cx, cy), abs=.04)
+    with pytest.raises(ValueError, match='未匹配'):
+        match_table([floor])
+    with pytest.raises(ValueError, match='多张'):
+        match_table([floor, table, table + [2, 1, 0]])
+
+
+def test_rescan_updates_preview_and_dispatch_uses_it_without_scanning(tmp_path, monkeypatch):
+    import base64
+    import gzip
+    import numpy as np
+    import demo_table
+    from adapter import Adapter
+    from test_adapter import Robot
+    from types import SimpleNamespace
+
+    robot = Robot()
+    adapter = Adapter(robot, tmp_path/'data', tmp_path/'maps')
+    adapter.refresh()
+    adapter.pose = dict(x=0, y=0, yaw=0)
+    adapter.demo_planner = SimpleNamespace(plan=lambda x, y, yaw: (x, y), footprint=lambda: FOOTPRINT)
+    locations = iter([1., 4.])
+
+    def send_cloud(x, stamp):
+        points = np.array([[x, 0, .75]], dtype='<f4')
+        adapter.receive(dict(type='nav.cloud', payload=dict(
+            xyz_b64=base64.b64encode(gzip.compress(points.tobytes())).decode(),
+            frame_id='map', stamp_ms=stamp)))
+
+    def collect(_seconds):
+        start = adapter.demo_capture['start_ms']
+        send_cloud(99., start-1)
+        x = next(locations)
+        if x is not None:
+            send_cloud(x, start+1)
+
+    def recognize(frames):
+        if not frames:
+            raise ValueError('无实时扫描')
+        assert len(frames) == 1
+        x = float(frames[0][0, 0])
+        return dict(x=x, y=0, outline=[[x-.4,-.3],[x+.4,-.3],[x+.4,.3],[x-.4,.3]])
+
+    monkeypatch.setattr(adapter.stop, 'wait', collect)
+    monkeypatch.setattr(demo_table, 'match_table', recognize)
+    preview = adapter.command('demo_plan', {})['demo_plan']
+    revised = adapter.command('demo_plan', {})['demo_plan']
+    assert preview['table']['x'] == 1 and revised['table']['x'] == 4
+    assert revised['id'] != preview['id']
+    with pytest.raises(ValueError, match='桌前目标已更新'):
+        adapter.command('demo_navigate', dict(plan_id=preview['id']))
+    assert not any(path.endswith('/nav/goal') for _, path, _ in robot.calls)
+    executed = adapter.command('demo_navigate', dict(plan_id=revised['id']))['demo_plan']
+    assert executed == revised
+    goals = [body for method, path, body in robot.calls if path.endswith('/nav/goal')]
+    assert goals == [executed['goal']]
+
+
+def test_extra_scans_only_after_insufficient_geometry(tmp_path, monkeypatch):
+    import demo_table
+    from adapter import Adapter
+    from test_adapter import Robot
+    from types import SimpleNamespace
+
+    adapter = Adapter(Robot(), tmp_path/'data', tmp_path/'maps')
+    adapter.refresh()
+    adapter.pose = dict(x=0, y=0, yaw=0)
+    adapter.demo_planner = SimpleNamespace(footprint=lambda: FOOTPRINT, plan=lambda x,y,yaw: (x,y))
+    waits = []
+    def collect(seconds):
+        waits.append(seconds)
+        adapter.demo_capture['frames'][len(waits)] = np.array([[1., 0., .75]])
+    def recognize(frames):
+        if len(frames) == 1:
+            raise demo_table.InsufficientTableScan('稀疏')
+        return dict(x=1., y=0., outline=[[.6,-.3],[1.4,-.3],[1.4,.3],[.6,.3]])
+    monkeypatch.setattr(adapter.stop, 'wait', collect)
+    monkeypatch.setattr(demo_table, 'match_table', recognize)
+    p = adapter.command('demo_plan', {})['demo_plan']
+    assert waits == [3., 7.]
+    assert p['imu_edge_distance'] == pytest.approx(.3)
+    assert p['goal']['x'] == pytest.approx(.6-.3)
+    adapter.ws_connected = True
+    assert adapter.snapshot()['table_clearance'] == pytest.approx(.6)
+
+
+def test_scan_slews_yaw_only_and_returns_to_center(monkeypatch):
+    from types import SimpleNamespace
+    from head_scan import HeadScan
+    import head_scan
+
+    clock = [100.]
+    sent = []
+    actual = [.06]
+    monkeypatch.setattr(head_scan, 'time', SimpleNamespace(
+        monotonic=lambda: clock[0], sleep=lambda dt: clock.__setitem__(0,clock[0]+dt)))
+    scan = HeadScan.__new__(HeadScan)
+    scan.yaw = lambda: actual[0]
+    scan.node = SimpleNamespace(
+        count_publishers=lambda topic: 1,
+        get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(to_msg=lambda: None)))
+    msg = SimpleNamespace(header=SimpleNamespace())
+    def publish(m):
+        actual[0]=m.pos[0]
+        sent.append(actual[0])
+    views=[]
+    for target in (scan.look_angle,-scan.look_angle,0.):
+        scan._look(SimpleNamespace(publish=publish),msg,target,lambda: True,views.append)
+    assert views==[scan.look_angle,-scan.look_angle,0.]
+    assert sent[-1]==pytest.approx(0.)
+    assert max(np.abs(np.diff(sent)))<=scan.yaw_speed*.04+1e-8
+    with pytest.raises(ValueError,match='控制状态'):
+        scan._look(SimpleNamespace(publish=publish),msg,.2,lambda: False,views.append)
+
+
+def test_table_match_receives_clouds_between_head_turnarounds(tmp_path, monkeypatch):
+    import base64
+    import gzip
+    import time
+    from types import SimpleNamespace
+    import demo_table
+    from adapter import Adapter
+    from test_adapter import Robot
+
+    adapter = Adapter(Robot(), tmp_path/'data', tmp_path/'maps')
+    adapter.refresh()
+    adapter.pose = dict(x=0, y=0, yaw=0)
+    adapter.ws_connected = True
+    adapter.receive_gait({'current': {'name': 'com.bxi.basic_actions/normal'}})
+    adapter.demo_planner = SimpleNamespace(footprint=lambda: FOOTPRINT, plan=lambda x,y,yaw: (x,y))
+    clock = [time.time()]
+    monkeypatch.setattr(time, 'time', lambda: clock[0])
+    def frame_after(delay):
+        clock[0] += delay
+        point = np.array([[1., 0., .75]], dtype='<f4')
+        adapter.receive(dict(type='nav.cloud', payload=dict(
+            xyz_b64=base64.b64encode(gzip.compress(point.tobytes())).decode(),
+            frame_id='map', stamp_ms=int(clock[0]*1000))))
+    def sweep(allowed, reached):
+        assert allowed()
+        for target in (1., -1., 0.):
+            frame_after(2.)
+            reached(target)
+        adapter.pose_received=time.monotonic()
+    calls = []
+    def recognize(frames):
+        calls.append(len(frames))
+        if len(frames)==1:
+            raise demo_table.InsufficientTableScan('稀疏')
+        return dict(x=1., y=0., outline=[[.6,-.3],[1.4,-.3],[1.4,.3],[.6,.3]])
+    adapter.head_scan = SimpleNamespace(sweep=sweep)
+    monkeypatch.setattr(adapter.stop, 'wait', frame_after)
+    monkeypatch.setattr(demo_table, 'match_table', recognize)
+    adapter.command('demo_plan', {})
+    assert calls == [1, 4]

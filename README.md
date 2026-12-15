@@ -1,0 +1,106 @@
+# BXI 本地导航工作台
+
+基于 `/opt/third_party/G1导航前端.zip` 适配。原 ZIP 保留；本项目独立运行，不修改机器人主控制程序。
+
+访问本机 `http://127.0.0.1:8090`，或同一局域网内访问 `http://192.168.2.89:8090`（IP 随网络变化）。页面打开时只读状态，不自动发送运动指令。
+
+## 已实现
+
+- 开始建图、结束并保存地图、加载官方地图、设置初始位置与朝向。
+- 单点导航，多点顺序巡航，暂停、继续、取消。
+- 路线保存、更新、加载、排序和移除路线点；多点执行使用独立执行路线，不覆盖用户默认路线。
+- 官方运行状态、定位、实时点云、规划路径、轨迹和事件反馈。
+- 官方完整 PCD 地图二维/三维预览、地图搜索、PCD 批量导入。
+- 鼠标拖动标记或直接输入 X / Y / 朝向，支持手机布局。
+
+右上角自动显示连接与导航状态。开始建图或加载地图时，官方 runtime 按需启动雷达与导航。点击「关闭服务」将导航切回空闲，待机和建图时该按钮置灰。“请求已提交”和实际完成状态分别显示。导航由官方规划器处理，不使用原页面所描述的直线行走逻辑，也没有另加 10 米路段限制。
+
+开始建图会处理官方接口的 `waiting_for_pipeline` 响应，继续提交启动请求，并等待实际建图会话就绪后返回成功；沿用原有 90 秒启动等待时间。页面仅在有效会话存在时显示建图中，保存前需填写非空地图名称。
+
+定位成功后页面会结束等待提示并清除提交时的初始位姿标记。重定位和地图切换会清除旧轨迹及旧实时数据；点云按采集时间查询坐标变换。实时连接发送网关支持的 `ping` 保持连接，不发送速度或动作指令。发起导航及恢复执行前会重新读取官方定位状态；建图时不显示上一张地图为已加载，多点路线需在保存、加载地图并定位有效后执行。
+
+## 依赖和运行
+
+本机已有 ROS 2 Humble、官方 RC HTTP/WebSocket 网关和 SLAM 导航包。Python 3.10 虚拟环境使用系统 numpy；额外依赖见 `requirements.txt`。TF 只读订阅使用系统 `rclpy`、`tf2_ros`，DDS 配置与机器人保持一致（domain 22、CycloneDDS、lo）。Playwright 仅用于开发验证，不参与服务运行。
+
+```bash
+cd /home/bxi/code/bxi_navigation_web
+python3 -m venv --system-site-packages .venv
+.venv/bin/pip install -r requirements.txt
+sudo install -m 644 bxi-navigation-web.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now bxi-navigation-web.service
+```
+
+```bash
+systemctl status bxi-navigation-web.service
+sudo journalctl -u bxi-navigation-web.service -n 50
+sudo systemctl restart bxi-navigation-web.service
+sudo systemctl disable --now bxi-navigation-web.service
+```
+
+服务读取 `/var/lib/bxi/binding.json` 签名访问 `127.0.0.1:8082` 和 `127.0.0.1:8081`；密钥不发给浏览器。官方地图从 `/var/lib/bxi/maps` 只读加载。上述文件只允许 root 访问，因此服务以 root 运行。默认监听局域网 8090，不内置账号登录；写请求使用同源会话令牌。
+
+导入的 PCD 存放在 `/var/lib/bxi/navigation-web/imports`，所选地图和临时执行路线 ID 保存在 `/var/lib/bxi/navigation-web/settings.json`。
+
+## 本地接口
+
+所有写接口都需 `X-CSRF-Token`，从 `GET /api/session` 取得；网页已自动处理。
+
+| 本地接口 | 用途 / 官方接口 |
+| --- | --- |
+| `GET /api/state` | 聚合 runtime、mapping、tour、地图路线和 WebSocket 状态 |
+| `GET /api/cloud` | 当前地图点云及实时点云 |
+| `POST /api/command`：`start_services` | 检查官方接口连接 |
+| `stop_services` | `PUT /api/v1/runtime/mode`：idle |
+| `start_mapping` / `save_mapping` | 官方 mapping/start、mapping/save |
+| `select_map` | 官方 maps/{id}/activate |
+| `relocate` | 官方 nav/initial_pose |
+| `save_route` | 官方 routes 创建、更新 |
+| `navigate` | 一个目标调用 nav/goal；多个目标调用 tour/start |
+| `pause` / `resume` / `cancel` | 根据当前任务调用 nav 或 tour 接口 |
+| `GET /api/library/maps` | 官方地图和导入 PCD 目录 |
+| `GET /api/library/cloud?id=...&quality=normal` | 预览点云；密度 thumbnail / low / normal / high |
+| `POST /api/library/import` | 文件原始内容；`X-Filename` 为 URL 编码文件名 |
+
+坐标单位为米，接口 yaw 为弧度；页面输入的角度会自动转换。导入支持 ASCII、binary、PCL binary_compressed（LZF）。显示点数按预览密度抽样，原文件不修改。
+
+单独导入的 PCD **仅供预览**：它不包含导航需要的栅格、自由空间和完整地图清单，因此不会冒充可导航地图。官方建图生成的完整地图可以用于导航。三维视图只用于查看；位置标记在二维地图上进行。
+
+## 验证
+
+```bash
+.venv/bin/python -m pytest -q tests/test_adapter.py
+.venv/bin/python tests/browser_flow_check.py
+.venv/bin/python tests/browser_check.py
+```
+
+前两项使用隔离的模拟机器人，覆盖 PCD 解析、地图切换、单/多点指令、路线朝向、暂停继续以及页面操作流程。第三项只读验证已部署服务的真实地图预览及桌面/手机布局。浏览器验证需安装 `requirements-dev.txt` 和 `playwright install chromium`。
+
+`tests/real_routes_check.py` 已在本机验证真实官方路线的创建、读取、更新和删除，只创建并清理自己的临时路线，未改变默认路线。`validation/` 保存浏览器检查结果及截图。
+
+本次没有下发真实导航目标或验证机器人行走。实机移动、避障效果和导航中的实时点云对齐仍需现场联调。
+
+
+### 手柄接管与恢复导航（2026-11-24）
+
+手柄、主控、RC 网关和本服务使用 Domain 22。主控侧配套修改位于
+`/home/bxi/code/control_input_fix_20261124/stage/bxi_example_py_elf3/`；需安装并重新启动主控后生效。
+
+- 推动手柄立即取得速度控制权；本服务通过原有单点/多点暂停接口请求暂停任务。
+- 松杆或手柄断开后主控输出零速度，继续屏蔽网关速度，不自动恢复导航。
+- 点击“恢复导航”先提交原任务恢复请求，再通过主控参数接口确认释放控制权。
+  手柄尚未松开、恢复期间又操作手柄、或主控已重启，旧请求不能释放控制权。
+- 开始新的导航任务也是明确释放操作；取消任务、刷新页面、松杆都不会释放。
+- 主控只更换速度来源；这段逻辑不修改主控状态机、不退出进程，原按键事件继续传递。
+
+新增 `/bxi/control/ownership`（可靠、瞬态本地）同步接管状态；
+`/bxi_example_py_elf3_demo/set_parameters_atomically` 的 `navigation_release_token` 参数用于带版本的释放确认。
+网页后台需要持续运行才能同步暂停导航任务；即使后台不可用，主控的手柄优先和松杆锁定仍生效。
+现有 RC App 没有新增释放按钮，本次恢复入口是本网页。
+暂停/恢复 REST 返回的是受理结果，`pause_confirmed` 仍以实际导航状态为准；
+恢复沿用厂商导航接口，未修改规划器，也未在实机验证重新规划行为。
+
+验证：`tests/test_ownership.py`、`tests/test_ownership_transport.py`、
+`tests/ownership_ui_check.cjs` 及配套主控回归测试。安装和现场验证步骤见
+`/home/bxi/code/control_input_fix_20261124/DEPLOYMENT.txt`。

@@ -1,0 +1,125 @@
+"""Browser-to-adapter flow, with robot REST replaced by an isolated fake."""
+import json
+from pathlib import Path
+import sys
+import tempfile
+import threading
+from playwright.sync_api import sync_playwright
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from adapter import Adapter
+from server import Server
+from test_adapter import Robot
+
+class FlowRobot(Robot):
+    def request(self,method,path,body=None,timeout=10):
+        if path=='/api/v1/mapping/status':return {'state':'mapping' if self.runtime['current_mode']=='new_mapping' else 'idle','session_id':'mock-session' if self.runtime['current_mode']=='new_mapping' else ''}
+        result=super().request(method,path,body,timeout)
+        if method=='PUT' and path=='/api/v1/runtime/mode' and body=={'mode':'idle'}:
+            self.runtime.update(current_mode='idle',desired_mode='idle',active_map_id='',localized=False,transition_id='stopped')
+        if method=='POST':
+            if path.endswith('/mapping/start'):
+                self.runtime.update(current_mode='new_mapping',desired_mode='new_mapping',localized=False,transition_id='mapping')
+                result={'accepted':True,'state':'mapping_started'}
+            elif path.endswith('/mapping/save'):
+                self.runtime.update(current_mode='idle',desired_mode='idle',localized=False,transition_id='saved')
+                result={'accepted':True,'map_id':'m'}
+            elif path.endswith('/activate'):
+                self.runtime.update(current_mode='localizing',desired_mode='navigation',active_map_id='m',localized=False,transition_id='load')
+            elif path.endswith('/initial_pose'):
+                self.runtime.update(current_mode='localizing',desired_mode='navigation',localized=False)
+            elif path.endswith('/nav/pause'):self.adapter.receive({'type':'nav.status','payload':{'state':'paused' if body['data'] else 'pursuing'}})
+            elif path.endswith('/nav/cancel'):self.adapter.receive({'type':'nav.status','payload':{'state':'canceled'}})
+            elif path.endswith('/tour/pause'):self.tour['state']='paused'
+            elif path.endswith('/tour/resume'):self.tour['state']='running'
+            elif path.endswith('/tour/stop'):self.tour['state']='stopped'
+        return result
+
+with tempfile.TemporaryDirectory() as temp,sync_playwright() as p:
+    robot=FlowRobot();robot.runtime.update(current_mode='idle',desired_mode='idle',active_map_id='',localized=False)
+    a=Adapter(robot,temp);robot.adapter=a;a.refresh()
+    server=Server(('127.0.0.1',0),a);threading.Thread(target=server.serve_forever,daemon=True).start()
+    browser=p.chromium.launch(headless=True,args=['--no-sandbox']);page=browser.new_page(viewport={'width':1440,'height':1000},bypass_csp=True)
+    errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+    try:
+        page.goto('http://127.0.0.1:'+str(server.server_port))
+        page.wait_for_function('() => state?.bridge')
+        stop_services=page.locator('.topbar #stop-services')
+        assert stop_services.is_disabled()
+        assert page.get_by_role('button',name='检查连接').count()==0
+        page.get_by_text('新建地图',exact=True).click();page.locator('#mapping').click()
+        page.wait_for_function("() => state?.mode==='mapping' && !busy")
+        assert stop_services.is_disabled()
+        # Marking is a local edit: both single and multi work during mapping,
+        # while navigation remains unavailable until localization is valid.
+        writes_before=len([c for c in robot.calls if c[0]=='POST'])
+        for kind,button in [('single','pick-goal'),('multi','pick-route')]:
+            page.locator('#navigation-type').select_option(kind)
+            page.locator('#'+button).click()
+            page.evaluate("() => $('map').scrollIntoView({block:'center',behavior:'instant'})")
+            box=page.locator('#map').bounding_box()
+            for dx in ([.4] if kind=='single' else [.4,.6]):
+                x=box['x']+box['width']*dx;y=box['y']+box['height']*.5
+                page.mouse.move(x,y);page.mouse.down();page.mouse.move(x+40,y-10,steps=6);page.mouse.up()
+            assert page.locator('#execute').is_disabled()
+            if kind=='single':assert page.evaluate("() => selectionKind==='goal'")
+            else:
+                assert page.evaluate('() => waypoints.length')==2
+                page.locator('#stop-picking').click()
+        assert len([c for c in robot.calls if c[0]=='POST'])==writes_before
+        page.locator('#navigation-type').select_option('single')
+        page.locator('#map-name').fill('浏览器验证');page.locator('#save-map').click()
+        page.wait_for_function("() => state?.mode==='idle' && !busy")
+        page.locator('#select-map').click()
+        page.wait_for_function("() => state?.mode==='localizing' && !busy")
+        assert page.locator('#pick-location').is_enabled()
+        page.get_by_text('输入坐标与朝向',exact=True).click()
+        page.locator('#coordinate-x').fill('1.25');page.locator('#coordinate-y').fill('-0.5');page.locator('#coordinate-yaw').fill('90')
+        page.locator('#coordinate-apply').click();page.locator('#relocate').click()
+        page.wait_for_function("() => !busy && localizationFeedback!==null")
+        assert '等待反馈' in page.locator('#notice').inner_text()
+        assert page.locator('#execute').is_disabled()
+        robot.runtime.update(current_mode='navigation',localized=True);a.refresh()
+        page.wait_for_function("() => state?.mode==='ready' && !busy")
+        assert '定位成功' in page.locator('#notice').inner_text()
+        assert page.evaluate('() => selection===null && localizationFeedback===null')
+        # Subsequent polls must not replace a newer user notice with old success.
+        page.evaluate("() => {notice('新的操作提示');render();}")
+        assert page.locator('#notice').inner_text()=='新的操作提示'
+        # A failed localization and a changed map both finish the pending notice.
+        page.evaluate("() => {localizationFeedback={mapId:state.map,transitionId:state.runtime.transition_id};state.error='定位匹配失败';render();}")
+        assert page.locator('#notice').inner_text()=='定位匹配失败'
+        page.evaluate("() => {state.error='';localizationFeedback={mapId:'old-map',transitionId:'old'};render();}")
+        assert '地图已切换' in page.locator('#notice').inner_text()
+        assert ('POST','/api/v1/nav/initial_pose',{'x':1.25,'y':-.5,'yaw':1.5707963267948966}) in robot.calls
+        page.locator('#coordinate-kind').select_option('goal');page.locator('#coordinate-apply').click()
+        page.locator('#route-name').fill('单点验证');page.locator('#save-waypoints').click()
+        page.wait_for_function('() => !busy && !!state.last_result.route_id')
+        page.locator('#execute').click();page.wait_for_function("() => state?.mode==='navigating' && !busy")
+        page.locator('#pause').click();page.wait_for_function("() => state?.mode==='paused' && !busy")
+        page.locator('#resume').click();page.wait_for_function("() => state?.mode==='navigating' && !busy")
+        page.locator('#cancel').click();page.wait_for_function("() => state?.mode==='ready' && !busy")
+        page.locator('#navigation-type').select_option('multi')
+        page.locator('#pick-route').click()
+        page.evaluate("() => $('map').scrollIntoView({block:'center',behavior:'instant'})")
+        box=page.locator('#map').bounding_box()
+        for dx,dy in [(0.4,0.4),(0.6,0.5)]:
+            x=box['x']+box['width']*dx;y=box['y']+box['height']*dy
+            page.mouse.move(x,y);page.mouse.down();page.mouse.move(x+40,y-15,steps=6);page.mouse.up()
+        assert page.evaluate('() => waypoints.length')==2
+        assert page.evaluate("() => picking==='route'")
+        page.locator('#stop-picking').click()
+        assert page.locator('#execute').is_enabled()
+        page.locator('#execute').click();page.wait_for_function("() => state?.mode==='navigating' && !busy")
+        page.locator('#pause').click();page.wait_for_function("() => state?.mode==='paused' && !busy")
+        page.locator('#resume').click();page.wait_for_function("() => state?.mode==='navigating' && !busy")
+        page.locator('#cancel').click();page.wait_for_function("() => state?.mode==='ready' && !busy")
+        assert stop_services.is_enabled()
+        stop_services.click()
+        page.wait_for_function("() => state?.mode==='idle' && !busy")
+        assert stop_services.is_disabled()
+        assert ('PUT','/api/v1/runtime/mode',{'mode':'idle'}) in robot.calls
+        assert not errors,errors
+        result={'flows':['mapping start/save','map activation','initial pose','route save','single navigate/pause/resume/cancel','multi navigate/pause/resume/stop','stop services from topbar'],'errors':errors,'robot':'isolated mock'}
+        (Path(__file__).resolve().parents[1]/'validation'/'browser-flow.json').write_text(json.dumps(result,ensure_ascii=False,indent=2))
+        print(json.dumps(result,ensure_ascii=False))
+    finally:browser.close();server.shutdown();server.server_close()

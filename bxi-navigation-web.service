@@ -1,0 +1,15 @@
+[Unit]
+Description=BXI local navigation web adapter
+After=network.target bxi_rc_ros2.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/home/bxi/code/bxi_navigation_web
+ExecStart=/home/bxi/code/bxi_navigation_web/start.sh --port 8090
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
