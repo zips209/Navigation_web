@@ -18,7 +18,7 @@ class Server(ThreadingHTTPServer):
     def __init__(self,address,adapter):
         self.adapter=adapter
         from plugins.bxi_table_grasp.workbench import WorkbenchGrasp
-        self.grasp=WorkbenchGrasp(adapter,Path('/opt/bxi/config/navigation/grasp_web.json'))
+        self.grasp=WorkbenchGrasp(adapter,Path('/opt/bxi/config/grasp_web.json'))
         self.token=secrets.token_urlsafe(32)
         super().__init__(address,Handler)
 

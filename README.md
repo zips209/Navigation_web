@@ -39,7 +39,7 @@ sudo systemctl restart bxi-navigation-web.service
 sudo systemctl disable --now bxi-navigation-web.service
 ```
 
-网页和命令行工具 [client](client/README.md) 共用 `bxi_client.py`，各自保留原有 WebSocket 身份。抓取配置由现场单独提供，路径为 `/opt/bxi/config/navigation/grasp_web.json`，属主 root，权限 0640。抓取插件的 Python 依赖由环境提供，`constraints.txt` 记录了现场版本。
+网页和命令行工具 [client](client/README.md) 共用 `bxi_client.py`，各自保留原有 WebSocket 身份。抓取配置由现场单独提供，路径为 `/opt/bxi/config/grasp_web.json`，属主 root，权限 0640。抓取插件的 Python 依赖由环境提供，`constraints.txt` 记录了现场版本。
 
 服务读取 `/var/lib/bxi/binding.json` 签名访问 `127.0.0.1:8082` 和 `127.0.0.1:8081`；密钥不发给浏览器。官方地图从 `/var/lib/bxi/maps` 只读加载。上述文件只允许 root 访问，因此服务以 root 运行。默认监听局域网 8090，不内置账号登录；写请求使用同源会话令牌。
 
