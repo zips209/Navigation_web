@@ -522,3 +522,46 @@ def test_scan_can_be_interrupted_without_waiting_for_recenter(adapter, op):
             sweep.result(2)
     assert adapter.snapshot()['operation'] == ''
     assert adapter.last_result == {'accepted': True}
+
+
+@pytest.mark.parametrize('outcome', ['complete', 'canceled', 'missing', 'changed'])
+def test_demo_starts_with_a_fresh_scan(adapter, tmp_path, monkeypatch, outcome):
+    from unittest.mock import Mock
+    from plugins.bxi_table_grasp import workbench
+
+    config = tmp_path/'demo.json'
+    config.write_text('{"delivery":true}')
+    task = workbench.WorkbenchGrasp(adapter, config)
+    endpoint = dict(x=2., y=3., yaw=1.)
+    adapter.command('save_demo_endpoint', dict(map_id='m', pose=endpoint))
+    adapter.demo_plan = {'id': 'old', 'map_id': 'm'}
+    scans, executions = [], []
+
+    def scan(op, args):
+        assert task.snapshot()['stage'] == 'scanning'
+        scans.append(op)
+        if outcome == 'canceled':
+            task.cancel()
+            assert adapter.scan_cancel.is_set()
+        if outcome == 'missing':
+            raise ValueError('未找到小桌')
+        return {'demo_plan': {'id': 'fresh', 'map_id': 'other' if outcome == 'changed' else 'm'}}
+
+    async def execute(job, settings, plan_id, result, directory):
+        executions.append((plan_id, settings['delivery'], settings['skip_grasp']))
+        result['stage'] = 'complete'
+
+    monkeypatch.setattr(threading.Thread, 'start', threading.Thread.run)
+    monkeypatch.setattr(adapter, 'command', scan)
+    monkeypatch.setattr(task, 'execute', execute)
+    monkeypatch.setattr(workbench, 'subprocess', Mock())
+    with pytest.raises(ValueError, match='完成定位'):
+        task.start({'map_id': 'other'}, scan=True, skip_grasp=True)
+    result = task.start({'map_id': 'm', 'plan_id': 'old'}, scan=True, skip_grasp=True)
+    assert scans == ['demo_plan'] and not result['active']
+    if outcome == 'complete':
+        assert executions == [('fresh', {'map_id': 'm', 'goal': endpoint}, True)]
+        assert result['stage'] == 'complete'
+    else:
+        assert not executions
+        assert {'canceled':'任务已取消','missing':'未找到小桌','changed':'定位地图已变化'}[outcome] in result['error']

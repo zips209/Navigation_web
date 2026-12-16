@@ -120,7 +120,9 @@ class Handler(BaseHTTPRequestHandler):
                     else:result=a.command(body['op'],body)
                 elif path=='/api/table-grasp':
                     body=json.loads(self.rfile.read(length))
-                    if body['action']=='start':result=self.server.grasp.start(body)
+                    if body['action']=='start_demo':
+                        result=self.server.grasp.start(body, skip_grasp=True, scan=True)
+                    elif body['action']=='start':result=self.server.grasp.start(body)
                     elif body['action']=='cancel':result=self.server.grasp.cancel()
                     else:raise ValueError('未知抓取操作')
                 elif path=='/api/library/import':

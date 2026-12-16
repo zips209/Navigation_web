@@ -122,7 +122,11 @@
         <button type="button" id="clear-estop" class="clear-estop-btn" hidden>解除急停</button>
       </div>
       <div class="dock-actions">
-        <button id="demo-go" class="primary" hidden>确认并前往桌前</button>
+        <div id="table-grasp-panel" role="status" aria-live="polite" aria-atomic="true">
+          <span id="table-grasp-phase">等待选择地图</span>
+          <span id="table-grasp-feedback"></span>
+        </div>
+        <button type="button" id="table-grasp-cancel" class="danger" hidden>结束演示</button>
         <button id="execute" class="primary">开始执行</button>
         <button id="resume">恢复导航</button>
         <button id="cancel" class="danger">结束执行</button>
@@ -133,36 +137,11 @@
 
     <!-- Right Floating Glass Control Panel -->
     <aside id="control-drawer" class="control-drawer" aria-label="地图与路线控制">
-      <section id="demo-tools" class="drawer-section" hidden>
-        <h2>小桌导航</h2>
-        <button id="demo-load" class="accent-outline full-btn">加载 demo 并自动定位</button>
-        <p id="demo-location" role="status"></p>
-        <div id="demo-relocation" class="row action-pair" hidden>
-          <button id="demo-mark">标记初始位置</button>
-          <button id="demo-relocate" class="primary">重定位</button>
-        </div>
-        <button id="demo-plan" class="full-btn">扫描并预览目标</button>
-        <p id="demo-target" role="status"></p>
-        <div class="sub-divider"></div>
-        <h2>搬运终点 <span id="demo-end-state"></span></h2>
-        <p id="demo-end-pose" role="status"></p>
-        <div class="row">
-          <button id="demo-end-current" title="记录机器人当前的位置和朝向">标记当前位姿</button>
-          <button id="demo-end-draw">在地图上画箭头</button>
-        </div>
-        <div class="row" id="demo-end-actions" hidden>
-          <button id="demo-end-cancel">取消</button>
-          <button id="demo-end-save" class="primary">保存终点</button>
-        </div>
-        <div id="table-grasp-panel" aria-label="搬运演示（跳过抓取）">
-          <h3>搬运演示（跳过抓取）</h3>
-          <div class="row action-pair">
-            <button type="button" id="table-grasp-cancel" class="danger" hidden>结束演示任务</button>
-          </div>
-          <p id="table-grasp-phase" role="status">正在连接状态</p>
-          <p id="table-grasp-robot"></p>
-          <p id="table-grasp-feedback" role="status"></p>
-        </div>
+      <section id="demo-tools" hidden>
+        <label for="demo-map">演示地图</label>
+        <select id="demo-map"></select>
+        <button id="demo-load" class="accent-outline">加载地图并定位</button>
+        <button id="demo-go" class="primary">开始演示</button>
       </section>
       <section class="drawer-section">
         <h2><span class="step-badge">01</span><span>地图</span></h2>
@@ -231,6 +210,20 @@
         </div>
       </section>
 
+      <details class="accordion" id="demo-end-settings">
+        <summary>演示搬运终点 <span id="demo-end-state"></span></summary>
+        <div class="accordion-body">
+          <p id="demo-end-pose" role="status"></p>
+          <div class="row">
+            <button id="demo-end-current" title="记录机器人当前的位置和朝向">标记当前位姿</button>
+            <button id="demo-end-draw">在地图上画箭头</button>
+          </div>
+          <div class="row" id="demo-end-actions" hidden>
+            <button id="demo-end-cancel">取消</button>
+            <button id="demo-end-save" class="primary">保存终点</button>
+          </div>
+        </div>
+      </details>
       <details class="event-panel accordion">
         <summary>运行记录</summary>
         <div id="events"></div>

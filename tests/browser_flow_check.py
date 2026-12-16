@@ -14,7 +14,8 @@ class FlowRobot(Robot):
     def request(self,method,path,body=None,timeout=10):
         if path=='/api/v1/mapping/status':return {'state':'mapping' if self.runtime['current_mode']=='new_mapping' else 'idle','session_id':'mock-session' if self.runtime['current_mode']=='new_mapping' else ''}
         result=super().request(method,path,body,timeout)
-        if path=='/api/v1/maps':result['maps'][0]['name']='demo'
+        if path=='/api/v1/maps':
+            result['maps'].append(dict(id='other', name='另一张地图', navigation_ready=True))
         if method=='PUT' and path=='/api/v1/runtime/mode' and body=={'mode':'idle'}:
             self.runtime.update(current_mode='idle',desired_mode='idle',active_map_id='',localized=False,transition_id='stopped')
         if method=='POST':
@@ -25,7 +26,7 @@ class FlowRobot(Robot):
                 self.runtime.update(current_mode='idle',desired_mode='idle',localized=False,transition_id='saved')
                 result={'accepted':True,'map_id':'m'}
             elif path.endswith('/activate'):
-                self.runtime.update(current_mode='localizing',desired_mode='navigation',active_map_id='m',localized=False,transition_id='load')
+                self.runtime.update(current_mode='localizing',desired_mode='navigation',active_map_id=path.split('/')[-2],localized=False,transition_id='load')
             elif path.endswith('/initial_pose'):
                 self.runtime.update(current_mode='localizing',desired_mode='navigation',localized=False)
             elif path.endswith('/nav/pause'):self.adapter.receive({'type':'nav.status','payload':{'state':'paused' if body['data'] else 'pursuing'}})
@@ -41,6 +42,8 @@ with tempfile.TemporaryDirectory() as temp,sync_playwright() as p:
     robot=FlowRobot();robot.runtime.update(current_mode='idle',desired_mode='idle',active_map_id='',localized=False)
     a=Adapter(robot,temp);robot.adapter=a;a.refresh()
     server=Server(('127.0.0.1',0),a);threading.Thread(target=server.serve_forever,daemon=True).start()
+    server.grasp.config_path=Path(temp)/'demo.json'
+    server.grasp.config_path.write_text('{"delivery": true}')
     browser=p.chromium.launch(headless=True,args=['--no-sandbox']);page=browser.new_page(viewport={'width':1440,'height':1000},bypass_csp=True)
     errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
     try:
@@ -95,7 +98,7 @@ with tempfile.TemporaryDirectory() as temp,sync_playwright() as p:
         assert '地图已切换' in page.locator('#notice').inner_text()
         assert ('POST','/api/v1/nav/initial_pose',{'x':1.25,'y':-.5,'yaw':1.5707963267948966}) in robot.calls
         # The endpoint is local to this map. Editing it never calls the robot.
-        page.locator('#nav-demo-tab').click()
+        page.locator('#demo-end-settings summary').click()
         assert page.locator('#demo-end-current').is_disabled()
         a.ws_connected=True
         a.receive({'type':'nav.pose','payload':{'x':1.2,'y':-.8,'yaw':-.75}})
@@ -148,11 +151,18 @@ with tempfile.TemporaryDirectory() as temp,sync_playwright() as p:
         page.wait_for_function("() => state?.mode==='idle' && !busy")
         assert stop_services.is_disabled()
         assert ('PUT','/api/v1/runtime/mode',{'mode':'idle'}) in robot.calls
-        # Demo waits once, then offers the same initial-pose arrow as the live view.
+        # Demo offers a selectable map, two actions and live status in the bottom dock.
         from types import SimpleNamespace
         scans=[]
         a.head_scan=SimpleNamespace(sweep=lambda *args,**kwargs: scans.append('sweep'))
         page.locator('#nav-demo-tab').click()
+        assert page.locator('#control-drawer button:visible').all_text_contents()==['加载地图并定位','开始演示']
+        page.locator('#demo-map').select_option('other')
+        page.locator('#demo-load').click()
+        page.wait_for_function("() => !busy && state.runtime.active_map_id==='other'")
+        assert ('POST','/api/v1/maps/other/activate',{}) in robot.calls
+        assert page.locator('#demo-go').is_disabled()
+        page.locator('#demo-map').select_option('m')
         page.locator('#demo-load').click()
         page.wait_for_function("() => !!demoSweep && state.mode==='localizing'")
         assert page.evaluate("() => demoSweep.at-performance.now()>8000")
@@ -163,18 +173,19 @@ with tempfile.TemporaryDirectory() as temp,sync_playwright() as p:
         assert scans==['sweep']
         # A manual initial pose also cancels a still-pending scan.
         page.evaluate("() => {demoSweep={mapId:state.map,transition:state.runtime.transition_id,at:performance.now()+10000};}")
-        page.locator('#demo-mark').click()
+        page.locator('#nav-live-tab').click()
+        page.locator('#pick-location').click()
         assert page.evaluate("() => !demoSweep") and page.locator('#demo-end-draw').is_disabled()
         box=page.locator('#map').bounding_box()
         x=box['x']+box['width']/2;y=box['y']+box['height']/2
         page.mouse.move(x,y);page.mouse.down();page.mouse.move(x,y-60,steps=5);page.mouse.up()
         assert page.evaluate("() => selectionKind==='location' && !demoEndDraft")
-        page.locator('#demo-relocate').click()
+        page.locator('#relocate').click()
         page.wait_for_function("() => !busy && !!localizationFeedback")
         assert [c for c in robot.calls if c[1].endswith('/initial_pose')][-1][2]['yaw']==1.5707963267948966
         robot.runtime.update(current_mode='navigation',localized=True);a.refresh()
         page.wait_for_function("() => state.mode==='ready' && !selection")
-        assert page.locator('#demo-relocation').is_hidden()
+        assert page.locator('#table-grasp-panel').is_hidden()
         # Simulate a head that is still returning to center when the operator
         # submits the arrow. The late scan response must not clear that result.
         started, release = threading.Event(), threading.Event()
@@ -190,9 +201,9 @@ with tempfile.TemporaryDirectory() as temp,sync_playwright() as p:
         try:
             assert started.wait(2)
             assert stop_services.is_enabled()
-            page.locator('#demo-mark').click()
+            page.locator('#pick-location').click()
             page.mouse.move(x,y);page.mouse.down();page.mouse.move(x+50,y,steps=5);page.mouse.up()
-            page.locator('#demo-relocate').click()
+            page.locator('#relocate').click()
             page.wait_for_function("() => !busy && !!localizationFeedback", timeout=3000)
             assert a.scan_cancel.is_set()
         finally:
@@ -200,8 +211,30 @@ with tempfile.TemporaryDirectory() as temp,sync_playwright() as p:
         page.wait_for_function("() => !state.operation")
         assert page.evaluate("() => localizationFeedback?.transitionId==='another'")
         assert [c for c in robot.calls if c[1].endswith('/initial_pose')][-1][2]['yaw']==0
+        robot.runtime.update(current_mode='navigation',localized=True)
+        a.refresh()
+        a.receive({'type':'nav.pose','payload':{'x':2,'y':1,'yaw':0}})
+        page.locator('#nav-demo-tab').click()
+        launches=[]
+        def simulate(job,config,plan_id):
+            launches.append((config['scan_map_id'],config['skip_grasp'],plan_id))
+            server.grasp.publish(dict(stage='scanning',task_id=job.identifier))
+        server.grasp.run=simulate
+        page.wait_for_function("() => !$('demo-go').disabled")
+        page.locator('#demo-go').click()
+        page.wait_for_function("() => $('table-grasp-phase').textContent==='正在扫描小桌'")
+        assert launches==[('m',True,None)] and page.locator('#demo-go').is_disabled()
+        assert page.locator('#control-drawer button:visible').count()==2
+        task_id=server.grasp.job.identifier
+        server.grasp.publish(dict(stage='navigation',task_id=task_id))
+        page.wait_for_function("() => $('table-grasp-phase').textContent==='正在前往桌前'")
+        server.grasp.publish(dict(stage='complete',task_id=task_id,delivery={'status':'opened'}))
+        with server.grasp.lock:
+            server.grasp.job=None
+        page.wait_for_function("() => $('table-grasp-phase').textContent==='演示完成' && !$('demo-go').disabled")
+        assert '双夹爪已打开' in page.locator('#table-grasp-feedback').inner_text()
         assert not errors,errors
-        result={'flows':['mapping start/save','map activation','initial pose','demo endpoint from pose and arrow','route save','single navigate/pause/resume/cancel','multi navigate/pause/resume/stop','stop services from topbar','demo localization sweep and manual pose'],'errors':errors,'robot':'isolated mock'}
+        result={'flows':['mapping start/save','map activation','initial pose','demo endpoint from pose and arrow','route save','single navigate/pause/resume/cancel','multi navigate/pause/resume/stop','stop services from topbar','demo localization sweep and manual pose','one-click demo and live task status'],'errors':errors,'robot':'isolated mock'}
         (Path(__file__).resolve().parents[1]/'validation'/'browser-flow.json').write_text(json.dumps(result,ensure_ascii=False,indent=2))
         print(json.dumps(result,ensure_ascii=False))
     finally:browser.close();server.shutdown();server.server_close()

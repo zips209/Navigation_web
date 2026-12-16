@@ -241,8 +241,8 @@ class WorkbenchGrasp:
             result["robot"] = {}
         return result
 
-    def start(self, body, *, skip_grasp=False):
-        plan_id = body.get("plan_id")
+    def start(self, body, *, skip_grasp=False, scan=False):
+        plan_id = None if scan else body.get("plan_id")
         blocker = self.configuration_error()
         if blocker:
             raise ValueError(blocker)
@@ -256,14 +256,22 @@ class WorkbenchGrasp:
         if not isinstance(target, str) or not target.strip():
             raise ValueError("目标物品描述不能为空")
         with self.adapter.lock:
-            plan = self.adapter.demo_plan
-            if not plan or not plan_id or plan["id"] != plan_id:
-                raise ValueError("请先扫描并预览当前桌前目标")
+            if scan:
+                map_id = body.get("map_id")
+                runtime = self.adapter.runtime
+                if not map_id or map_id != runtime.get("active_map_id") or not runtime.get("localized"):
+                    raise ValueError("请先加载所选地图并完成定位")
+                config["scan_map_id"] = map_id
+            else:
+                plan = self.adapter.demo_plan
+                if not plan or not plan_id or plan["id"] != plan_id:
+                    raise ValueError("请先扫描并预览当前桌前目标")
+                map_id = plan["map_id"]
             if config.get("delivery"):
-                goal = self.adapter.demo_endpoint(plan["map_id"])
+                goal = self.adapter.demo_endpoint(map_id)
                 if goal is None:
-                    raise ValueError("请先在当前地图上设置并保存搬运终点")
-                config["delivery"] = {"map_id": plan["map_id"], "goal": goal}
+                    raise ValueError("请在「实时导航」中为当前地图保存演示搬运终点")
+                config["delivery"] = {"map_id": map_id, "goal": goal}
             if self.adapter.estop_active or self.adapter._has_task() or self.adapter.control_state.get("stick_active"):
                 raise ValueError("请先结束当前任务或解除接管")
         with self.lock:
@@ -279,6 +287,8 @@ class WorkbenchGrasp:
         with self.lock:
             if self.job:
                 self.job.cancel.set()
+                if self.progress["stage"] == "scanning":
+                    self.adapter.scan_cancel.set()
         return self.snapshot()
 
     def run(self, job, config, plan_id):
@@ -287,6 +297,17 @@ class WorkbenchGrasp:
         recording = None
         try:
             directory.mkdir(parents=True)
+            if plan_id is None:
+                result["stage"] = "scanning"
+                self.publish(result)
+                if job.cancel.is_set():
+                    raise asyncio.CancelledError
+                plan = self.adapter.command("demo_plan", {})["demo_plan"]
+                if job.cancel.is_set():
+                    raise asyncio.CancelledError
+                if not plan or plan["map_id"] != config["scan_map_id"]:
+                    raise ValueError("定位地图已变化，请重新开始演示")
+                plan_id = plan["id"]
             try:
                 recording = subprocess.Popen(
                     ["ros2", "bag", "record", "-o", str(directory / "navigation-velocity"),
@@ -299,7 +320,10 @@ class WorkbenchGrasp:
             result["error"] = "任务已取消"
             result["stage"] = "canceled"
         except Exception as exc:
-            result["error"] = str(exc)
+            if job.cancel.is_set():
+                result.update(stage="canceled", error="任务已取消")
+            else:
+                result["error"] = str(exc)
         finally:
             if recording is not None:
                 recording.send_signal(signal.SIGINT)

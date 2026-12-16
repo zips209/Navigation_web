@@ -26,7 +26,7 @@ function updateLocalizationFeedback(){
   if(state.map!==localizationFeedback.mapId||state.runtime?.transition_id!==localizationFeedback.transitionId){notice('定位地图已切换，请查看当前定位状态。');return;}
   if((state.error&&!needsRelocalization())||state.mode==='error'){notice(state.error||'重定位未成功，请重新标记机器人位置与朝向。',true);return;}
   if(localized && state.localized_map===localizationFeedback.mapId){
-    notice(demoView?'定位成功，可以扫描小桌。':'定位成功，当前定位有效。请标记目标点或加载路线后开始执行。');
+    notice(demoView?'定位成功，可以开始演示。':'定位成功，当前定位有效。请标记目标点或加载路线后开始执行。');
   }else if(state.runtime?.desired_mode!=='navigation'){notice('定位流程已结束，请查看当前服务状态。');}
 }
 function renderHeader(){
@@ -263,7 +263,19 @@ function render(){
   renderHeader();
   $('connection').textContent=state.bridge?(state.ws_connected?'接口与实时数据已连接':'接口已连接 · 等待实时数据'):'机器人后台未连接';
   const signature=JSON.stringify(state.maps.map(m=>[m.id,m.name,m.available]));
-  if($('maps').dataset.signature!==signature){const old=$('maps').value;$('maps').replaceChildren();for(const m of state.maps){const option=document.createElement('option');option.value=m.id;option.textContent=m.name+(m.available===false?'（不可用）':'');$('maps').append(option);}if(!state.maps.length){const option=document.createElement('option');option.textContent='暂无地图';option.value='';$('maps').append(option);}else if(state.maps.some(m=>m.id===old))$('maps').value=old;else if(state.map)$('maps').value=state.map;$('maps').dataset.signature=signature;}
+  for(const select of [$('maps'),$('demo-map')]){
+    if(select.dataset.signature===signature)continue;
+    const old=select.value;
+    const options=state.maps.map(map=>{
+      const option=new Option(map.name+(map.available?'':'（不可用）'),map.id);
+      option.disabled=select.id==='demo-map' && !map.available;
+      return option;
+    });
+    select.replaceChildren(...(options.length?options:[new Option('暂无地图','')]));
+    const preferred=[old,state.runtime?.active_map_id,state.map,state.maps.find(m=>m.name==='demo')?.id];
+    select.value=preferred.find(id=>options.some(o=>o.value===id&&!o.disabled)) || options.find(o=>!o.disabled)?.value || '';
+    select.dataset.signature=signature;
+  }
   const map=state.maps.find(m=>m.id===state.map);$('map-title').textContent=map?map.name:state.mode==='mapping'?'建图中':'地图视图';
   $('map-detail').textContent=state.mode==='mapping'?'正在新建地图，保存后可加载定位。':map?`已加载：${map.name}`:'请选择地图';
   const fresh=!!state.localized_map;
@@ -308,9 +320,7 @@ on('stop-services',()=>command('stop_services'));
 on('mapping',()=>command('start_mapping'));on('save-map',async()=>{if(await command('save_mapping',{name:$('map-name').value}))loadLibrary();});
 on('select-map',async()=>{if(await command('select_map',{id:$('maps').value})){libraryView=null;libraryCloud=null;newRoute();cloud=await loadCloud();fit();notice('地图已加载，等待定位；也可标记机器人位置与朝向后点击重定位。');localizationFeedback={mapId:state.map,transitionId:state.runtime?.transition_id};render();}});
 on('pick-location',()=>pick('location'));on('pick-goal',()=>pick('goal'));on('pick-route',()=>pick('route'));on('stop-picking',()=>stopPicking());
-for(const id of ['relocate','demo-relocate']){
-  on(id,()=>command('relocate',{map_id:state.map,pose:inputPose()}));
-}
+on('relocate',()=>command('relocate',{map_id:state.map,pose:inputPose()}));
 on('clear-waypoints',()=>{newRoute();notice('已新建路线，请标记本条路线的目标点。');});
 on('save-waypoints',async()=>{
   const name=$('route-name').value.trim(), route=updatingRoute();
@@ -346,13 +356,11 @@ if(toggleDrawerBtn){
 const navLiveTab=$('nav-live-tab'),navLibraryTab=$('nav-library-tab');
 function setActiveView(view){
   const inLibrary=view==='library';
-  if(demoView && view!=='demo'){
-    demoSweep=null;
-    if(picking==='demo-end')endMarking();
-    demoEndDraft=null;
-  }
+  if(view!=='demo')demoSweep=null;
   demoView=view==='demo';
   if(demoView){
+    if(picking==='demo-end')endMarking();
+    demoEndDraft=null;
     previewGeneration++;
     libraryView=null;libraryCloud=null;picking=null;
     $('navigation-panel').classList.remove('drawer-collapsed');
@@ -362,8 +370,7 @@ function setActiveView(view){
   $('nav-demo-tab').classList.toggle('active',demoView);
   $('navigation-panel').classList.toggle('demo-view',demoView);
   $('demo-tools').hidden=!demoView;
-  $('demo-go').hidden=!demoView;
-  $('execute').hidden=demoView;
+  if(demoView && state?.runtime?.active_map_id)$('demo-map').value=state.runtime.active_map_id;
   $('navigation-panel').hidden=inLibrary;
   $('library-panel').hidden=!inLibrary;
   if(navLiveTab)navLiveTab.classList.toggle('active',view==='live');

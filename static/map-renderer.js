@@ -460,10 +460,10 @@ const {draw, fit, setPoseTarget, unproject, hitAt, heightRange, heightColorCss} 
           state?.bridge,state?.mode,!!state?.localized_map,state?.task?.arrived]);
       }
       const edits=preview?'':JSON.stringify([multi,multi?waypoints:null,selection,selectionKind,drag?.action==='mark',
-        demoView && demoEndpoint(),!!demoEndDraft]);
+        (demoView || $('demo-end-settings').open) && demoEndpoint(),!!demoEndDraft]);
       const vizKey=JSON.stringify([viz.heightColor,viz.showMap,viz.showLive,viz.liveBoost,viz.showGrid,viz.showTrajectory,viz.showFootprint,viz.pointSize,hoverWorld?.x,hoverWorld?.y,poseDisplay?.x,poseDisplay?.y,poseDisplay?.yaw]);
       const scene=[w,h,ratio,view3d,camera.x,camera.y,camera.z,camera.scale,camera.angle,camera.tilt,
-        demoView,state?.demo_plan?.id,preview,mapPoints,livePoints,preview?'':statusGeometry,edits,vizKey,inspectedPoint];
+        demoView,demoView && demoTask.showPlan && state?.demo_plan?.id,preview,mapPoints,livePoints,preview?'':statusGeometry,edits,vizKey,inspectedPoint];
       if(drawnScene&&scene.every((value,index)=>value===drawnScene[index]))return;
       drawFrame(w,h,ratio,preview,mapPoints,livePoints,multi);
       drawnScene=scene;
@@ -518,7 +518,7 @@ const {draw, fit, setPoseTarget, unproject, hitAt, heightRange, heightColorCss} 
       arrow(project,renderPose,current?'#34d399':'#6b7c8e',current?(state.mode==='mapping'?'建图位置':'BXI'):'历史位置');
     }
     if(state?.goal)arrow(project,state.goal,'#f5b952','执行目标',{pulse:state?.mode==='navigating'});
-    if(demoView && state?.demo_plan){
+    if(demoView && demoTask.showPlan && state?.demo_plan){
       const {table,goal}=state.demo_plan;
       const [x,y]=project([table.x,table.y,0]);
       const footprint=state.demo_plan.footprint;
@@ -538,7 +538,7 @@ const {draw, fit, setPoseTarget, unproject, hitAt, heightRange, heightColorCss} 
       }
     }
     if(selection&&(!demoView||selectionKind==='location'))arrow(project,selection,selectionKind==='location'?'#c49bff':'#f7d070',selectionKind==='location'?'初始位姿':'目标位姿');
-    if(demoView){
+    if(demoView || $('demo-end-settings').open){
       const end=demoEndpoint();
       if(end){
         arrow(project,end,'#38bdf8','',{length:38});
@@ -546,7 +546,7 @@ const {draw, fit, setPoseTarget, unproject, hitAt, heightRange, heightColorCss} 
         if(drag?.action!=='mark')drawPill(x+10,y-28,demoEndDraft?'终点预览':'搬运终点','#38bdf8');
       }
     }
-    drawDragHud(project,demoView?demoEndDraft:selection);
+    drawDragHud(project,picking==='demo-end'?demoEndDraft:selection);
     drawInspectedPoint(project);
     drawScaleAndGizmo(w,h);
   }

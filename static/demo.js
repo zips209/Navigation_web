@@ -2,17 +2,13 @@
 
 let demoSweep = null;
 let demoEndDraft = null;
-function demoMap(){
-  const matches=state?.maps?.filter(map=>map.name==='demo')||[];
-  return matches.length===1?matches[0]:null;
-}
 function demoEndpoint(){
   return demoEndDraft || state?.demo_endpoint;
 }
 function renderDemoEndpoint(loaded,editable){
   const end=demoEndpoint(), drawing=picking==='demo-end';
   $('demo-end-state').textContent=demoEndDraft?'尚未保存':loaded && end?'已保存':'';
-  $('demo-end-pose').textContent=!loaded?'请先加载 demo 地图。':
+  $('demo-end-pose').textContent=!loaded?'请先加载地图。':
     drawing?'按下确定终点，拖动箭头设置到达朝向。':
     end?`X ${end.x.toFixed(2)} m · Y ${end.y.toFixed(2)} m · 朝向 ${(end.yaw*180/Math.PI).toFixed(1)}°`:
     '请选择一种方式标记终点和朝向。';
@@ -51,74 +47,73 @@ function checkDemoLocalization(){
   notice('正在左右转头补扫，随后回正。');
   command('demo_localize_scan',{map_id:mapId,transition_id:transition});
 }
-on('demo-mark',()=>{
+$('demo-end-settings').ontoggle=()=>{
+  if(!$('demo-end-settings').open && picking==='demo-end')endMarking();
+  draw();
+};
+$('demo-map').onchange=()=>{
   demoSweep=null;
-  pick('location');
-});
+  demoTask.reset();
+  renderDemoControls();
+};
+
+function demoStatus(map,loaded,localized){
+  if(!connected || !state.bridge)return ['导航服务未连接'];
+  if(state.estop_active)return ['导航急停', '请检查现场和暂停反馈', 'error'];
+  const task=demoTask.status();
+  if(demoTask.active || demoTask.pending)return task;
+  if(busy?.op==='select_map' || state.operation==='select_map')return ['正在加载地图',map?.name];
+  if(!map?.available)return ['暂无可用地图'];
+  if(!loaded)return ['等待加载地图',map.name];
+  if(!localized){
+    if(state.operation==='demo_localize_scan')return ['正在转头补扫','完成后自动回正'];
+    if(state.error && !needsRelocalization())return ['定位未成功',state.error,'error'];
+    return ['正在定位',demoSweep?'10 秒未定位将自动转头补扫':'可在「实时导航」中手动标记位置和朝向'];
+  }
+  if(task)return task;
+  if(!state.demo_endpoint)return ['请设置搬运终点','在「实时导航」中打开「演示搬运终点」'];
+  if(state.control?.stick_active)return ['手柄正在控制','松开手柄后可开始演示'];
+  if(state.goal || state.mode!=='ready')return ['等待导航空闲'];
+  if(!state.pose)return ['已定位，正在获取机器人位置'];
+  return ['准备就绪',map.name+' 已定位，可以开始演示','ready'];
+}
+
 function renderDemoControls(){
-  if(!demoView)return;
-  const map=demoMap(), runtime=state?.runtime;
-  const loaded=!!map && runtime?.active_map_id===map.id && runtime.desired_mode==='navigation';
-  const localized=!!state?.localized_map && state.localized_map===runtime?.active_map_id;
-  const active=!!state?.goal || ['mapping','navigating','paused'].includes(state?.mode);
-  const available=connected && state?.bridge && !busy && !state.services_starting && !active;
-  const ready=available && localized && state.mode==='ready';
-  const plan=localized?state.demo_plan:null;
-  const marking=picking==='location'||selectionKind==='location';
-  renderDemoEndpoint(loaded,loaded && available && !marking && $('table-grasp-panel').dataset.active!=='true');
-  $('demo-relocation').hidden=!loaded || localized;
-  $('demo-mark').disabled=$('pick-location').disabled || !!demoEndDraft || picking==='demo-end';
-  $('demo-relocate').disabled=$('relocate').disabled;
-  $('demo-load').disabled=!available || !map?.available || (loaded && state.mode!=='error');
-  $('demo-plan').disabled=!ready || !state?.pose;
-  $('demo-go').disabled=!ready || !plan || state.estop_active || !!state.control?.stick_active ||
-    $('table-grasp-panel').dataset.active==='true';
-  const mapName=state?.maps?.find(m=>m.id===state.localized_map)?.name;
-  $('demo-location').textContent=localized?'当前定位地图：'+(mapName||state.localized_map):!map?'未找到唯一一张名为 demo 的地图。':!loaded?'等待加载 demo 地图。':
-    state.operation==='demo_localize_scan'?'正在左右转头补扫，随后回正。':
-    runtime.last_error && !needsRelocalization()?runtime.last_error:
-    demoSweep?'自动定位中，10 秒未成功将转头补扫一次。':
-    '等待定位。可在地图上从机器人位置拖出朝向箭头，再点「重定位」。';
-  const xy=p=>p.x.toFixed(2)+'，'+p.y.toFixed(2);
-  if(plan && $('demo-go').dataset.planId!==plan.id){
-    $('demo-go').dataset.planId=plan.id;
-    focusDemoTarget(plan);
+  if(!state)return;
+  const runtime=state.runtime;
+  const loaded=!!runtime.active_map_id && runtime.desired_mode==='navigation';
+  const active=!!state.goal || ['mapping','navigating','paused'].includes(state.mode);
+  const available=connected && state.bridge && !busy && !state.services_starting && !active &&
+    !demoTask.active && !demoTask.pending;
+  if(!demoView){
+    renderDemoEndpoint(loaded,loaded && available && picking!=='location');
+    return;
   }
-  const scanning=state?.operation==='demo_plan';
-  const edgeDistance=plan?.imu_edge_distance == null?'': ' · 目标 IMU 距最近桌沿 '+plan.imu_edge_distance.toFixed(2)+' 米';
-  $('demo-target').textContent=scanning?(state.demo_head_phase?'头部补扫 · '+state.demo_head_phase:state.demo_extending?'桌面回波较少，正在原地补扫…':'正在采集现场点云并规划桌前目标…'):plan?'现场桌心（'+xy(plan.table)+'）米 · 高 '+plan.table.height.toFixed(2)+' 米。桌前目标（'+xy(plan.goal)+'）米 · 朝向 '+Math.round(plan.goal.yaw*180/Math.PI)+'° · 距桌心 '+Math.hypot(plan.goal.x-plan.table.x,plan.goal.y-plan.table.y).toFixed(2)+' 米'+edgeDistance+'。':'先扫描现场；回波不足时，正常步态或阻尼制动状态会左右转头补扫。';
-  if(plan && state.table_clearance!=null){
-    $('demo-target').textContent+=' 当前 IMU 到已扫描的最近桌沿约 '+state.table_clearance.toFixed(2)+' 米。';
-  }
-  if(!active && !state?.estop_active){
-    $('navigation-hint').textContent=!connected?'网页连接中断':!localized?'等待地图定位成功。':!plan?'扫描不足时会左右转头补扫，回正后预览目标。':'黄色箭头为停靠目标，可确认并前往桌前。';
-  }
+  const map=state.maps.find(m=>m.id===$('demo-map').value);
+  const selected=loaded && runtime.active_map_id===map?.id;
+  const localized=selected && state.localized_map===map.id;
+  $('demo-map').disabled=!available && !demoSweep;
+  $('demo-load').disabled=!available || !map?.available;
+  $('demo-go').disabled=!available || !localized || !state.pose || !state.demo_endpoint ||
+    state.mode!=='ready' || state.estop_active || !!state.control?.stick_active || !demoTask.available;
+  $('table-grasp-cancel').hidden=!demoTask.active;
+  $('table-grasp-cancel').disabled=demoTask.pending;
+  const [phase,detail='',tone='']=demoStatus(map,selected,localized);
+  $('table-grasp-panel').dataset.tone=tone;
+  if($('table-grasp-phase').textContent!==phase)$('table-grasp-phase').textContent=phase;
+  if($('table-grasp-feedback').textContent!==detail)$('table-grasp-feedback').textContent=detail;
 }
+
 on('demo-load',async()=>{
-  const map=demoMap();
-  if(map && await command('select_map',{id:map.id})){
+  const id=$('demo-map').value;
+  demoSweep=null;
+  demoTask.reset();
+  if(await command('select_map',{id})){
     if(demoView && !state.localized_map){
-      demoSweep={mapId:map.id,transition:state.runtime.transition_id,at:performance.now()+10000};
+      demoSweep={mapId:id,transition:state.runtime.transition_id,at:performance.now()+10000};
     }
-    cloud=await loadCloud();fit();notice('demo 地图已加载，正在等待自动定位。');
+    cloud=await loadCloud();
+    fit();
+    renderDemoControls();
   }
-});
-function focusDemoTarget(plan){
-  const {table,goal}=plan;
-  const drawerOpen=canvas.clientWidth>980 && !$('navigation-panel').classList.contains('drawer-collapsed');
-  const inset=drawerOpen?$('control-drawer').offsetWidth:0;
-  const width=canvas.clientWidth-inset;
-  camera.scale=Math.min(150, width/(Math.abs(table.x-goal.x)+2),canvas.clientHeight/(Math.abs(table.y-goal.y)+3));
-  camera.x=(goal.x+table.x)/2+inset/(2*camera.scale);
-  camera.y=(goal.y+table.y)/2;
-  view3d=false;follow=false;
-  $('follow').classList.remove('selected');setDimension();
-}
-on('demo-plan',()=>{
-  notice('正在采集现场点云并规划桌前目标…');
-  return command('demo_plan');
-});
-on('demo-go',()=>{
-  notice('正在提交预览中的桌前目标…');
-  return command('demo_navigate',{plan_id:$('demo-go').dataset.planId,auto_grasp:true});
 });
