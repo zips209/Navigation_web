@@ -2,7 +2,7 @@
 const demoTask = (() => {
   const phases = {idle:'待开始',starting:'正在准备演示',scanning:'正在扫描小桌',delivery_endpoint:'核对搬运终点',preload:'加载抓取模型',
     standby:'检查部署服务',hold_pose:'保持当前姿态',
-    navigation:'正在前往桌前',handoff:'已到桌前，正在切换部署姿态',connect:'正在连接机器人',
+    navigation:'正在前往桌前',table_approach:'已对齐，正在接近小桌',handoff:'已到桌前，正在切换部署姿态',connect:'正在连接机器人',
     prompt:'模型正在思考',inference:'正在推理抓取',
     hold:'正在停止并保持夹持',
     carry_preparation:'正在准备搬运',
@@ -46,7 +46,8 @@ const demoTask = (() => {
     if (task.stage === 'carry_retreat' && Number.isInteger(task.retreated_steps)) {
       return [phase, '已后退 '+task.retreated_steps+' 步'];
     }
-    if (['navigation','delivery_navigation'].includes(task.stage)) {
+    if (task.stage === 'navigation') return [phase, '距桌沿约 1 米处对齐朝向 · ' + (movements[task.nav] || '导航中')];
+    if (['table_approach','delivery_navigation'].includes(task.stage)) {
       return [task.delivery_retried ? '正在重试搬运导航' : phase, movements[task.nav] || ''];
     }
     return [phase];

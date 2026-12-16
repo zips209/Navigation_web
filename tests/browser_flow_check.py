@@ -240,6 +240,9 @@ with tempfile.TemporaryDirectory() as temp,sync_playwright() as p:
         task_id=server.grasp.job.identifier
         server.grasp.publish(dict(stage='navigation',task_id=task_id))
         page.wait_for_function("() => $('table-grasp-phase').textContent==='正在前往桌前'")
+        assert '1 米处对齐' in page.locator('#table-grasp-feedback').inner_text()
+        server.grasp.publish(dict(stage='table_approach',task_id=task_id))
+        page.wait_for_function("() => $('table-grasp-phase').textContent.includes('已对齐')")
         server.grasp.publish(dict(stage='prompt',task_id=task_id))
         page.wait_for_function("() => $('table-grasp-phase').textContent==='模型正在思考'")
         server.grasp.publish(dict(stage='inference',task_id=task_id,policy_task='左手抓水瓶',wrist='left',occupied_count=2))

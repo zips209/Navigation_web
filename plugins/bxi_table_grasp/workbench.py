@@ -34,11 +34,12 @@ class SingleGoalFailed(RuntimeError):
 
 
 class WorkbenchNavigation(BxiNavigation):
-    def __init__(self, client, adapter, config, plan_id, gripper):
+    def __init__(self, client, adapter, config, plan_id, gripper, result):
         local = adapter.client
         super().__init__(client, {**config, "user_id": local.user_id, "sn": local.sn}, local.host, local._key)
         self.adapter = adapter
         self.plan_id = plan_id
+        self.result = result
         self.gripper = gripper
         self.delivery_session = None
 
@@ -53,8 +54,12 @@ class WorkbenchNavigation(BxiNavigation):
         self.delivery_session = session
 
     async def wait_for_table(self):
+        # Separate goals so Nav2 finishes the heading alignment before advancing.
         await self.wait_for_single_goal(
-            "桌前导航", lambda: self.adapter.command("demo_navigate", {"plan_id": self.plan_id}))
+            "桌前对齐", lambda: self.adapter.command("demo_navigate", {"plan_id": self.plan_id, "align": True}))
+        self.result["stage"] = "table_approach"
+        await self.wait_for_single_goal(
+            "接近小桌", lambda: self.adapter.command("demo_navigate", {"plan_id": self.plan_id}))
 
     async def wait_for_single_goal(self, label, submit, *, deadline=None, map_id=None):
         adapter = self.adapter
@@ -339,7 +344,7 @@ class WorkbenchGrasp:
         key = Path(config["deployment_key_file"]).read_text().strip()
 
         async with httpx.AsyncClient(timeout=5, trust_env=False) as client:
-            navigation = WorkbenchNavigation(client, self.adapter, config["bxi"], plan_id, self.gripper)
+            navigation = WorkbenchNavigation(client, self.adapter, config["bxi"], plan_id, self.gripper, result)
             task = GraspTask(client, navigation, config, key, result, directory,
                              capture=partial(wrist_frames, self.adapter.ownership.node),
                              capture_prompt=partial(prompt_images, self.adapter.ownership.node))

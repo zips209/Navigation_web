@@ -1,11 +1,13 @@
+import asyncio
 import math
+import time
 from pathlib import Path
 import sys
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from demo_table import approach_goal, imu_edge_distance
+from demo_table import approach_goals, imu_edge_distance
 import numpy as np
 
 
@@ -18,23 +20,87 @@ def test_approach_tries_robot_side_then_faces_table_from_reachable_side(bearing)
     robot = dict(x=2 + 5 * math.cos(bearing), y=-1 + 5 * math.sin(bearing))
     candidates = []
 
-    def planner(x, y, yaw):
+    def planner(x, y, yaw, *, start):
         candidates.append((x, y))
-        if len(candidates) == 2:
+        if len(candidates) <= 2:
+            assert start is None
+        else:
+            assert start == dict(x=candidates[1][0], y=candidates[1][1], yaw=yaw)
+        if len(candidates) > 1:
             return x + .02, y  # Nav2 may return a nearby free cell.
 
-    goal = approach_goal(table, robot, planner, .05)
-    radius = (.7 if abs(math.cos(bearing)) > .5 else .6)
+    alignment, goal = approach_goals(table, robot, planner, .05)
+    radius = (1.4 if abs(math.cos(bearing)) > .5 else 1.3)
     assert candidates[0] == pytest.approx((2 + radius * math.cos(bearing), -1 + radius * math.sin(bearing)))
-    assert (goal['x'], goal['y']) == candidates[1]
-    point = np.array(candidates[1])
+    assert (alignment['x'], alignment['y']) == candidates[1]
+    assert (goal['x'], goal['y']) == candidates[2]
+    assert imu_edge_distance(table['outline'], np.array(candidates[1])) == pytest.approx(1.)
+    assert alignment['yaw'] == goal['yaw']
+    forward = np.array([math.cos(goal['yaw']), math.sin(goal['yaw'])])
+    point = np.array(candidates[2])
+    assert point - candidates[1] == pytest.approx(forward * math.dist(candidates[1], point))
     assert imu_edge_distance(table['outline'], point) == pytest.approx(.3)
     assert goal['yaw'] == pytest.approx(math.atan2(-1 - goal['y'], 2 - goal['x']))
 
 
+def test_inaccessible_final_leg_replans_both_goals():
+    table = dict(x=0., y=0., outline=[[-.4,-.3],[.4,-.3],[.4,.3],[-.4,.3]])
+    starts = []
+
+    def plan(x, y, yaw, *, start):
+        starts.append(start)
+        if len(starts) != 2:
+            return x, y
+
+    alignment, goal = approach_goals(table, dict(x=-3., y=0.), plan, .05)
+    assert starts == [None, dict(x=pytest.approx(-1.4), y=pytest.approx(0.), yaw=pytest.approx(0.)),
+                      None, alignment]
+    assert alignment['yaw'] == goal['yaw'] == pytest.approx(math.pi / 4)
+
+
+@pytest.mark.parametrize('first_status', ['succeeded', 'failed', 'canceled'])
+def test_table_approach_requires_confirmed_alignment(tmp_path, first_status):
+    from types import SimpleNamespace
+    from adapter import Adapter
+    from plugins.bxi_table_grasp.workbench import WorkbenchNavigation
+    from test_adapter import Robot
+
+    robot = Robot()
+    robot.user_id, robot.sn, robot.host, robot._key = 1, 'demo', 'localhost', b''
+    adapter = Adapter(robot, tmp_path/'data', tmp_path/'maps')
+    adapter.refresh()
+    alignment = dict(x=1., y=0., yaw=0.)
+    goal = dict(x=1.7, y=0., yaw=0.)
+    adapter.demo_plan = dict(id='p', map_id='m', alignment=alignment, goal=goal)
+    result = dict(stage='navigation')
+    navigation = WorkbenchNavigation(None, adapter, dict(arrival_timeout_s=2), 'p',
+                                     SimpleNamespace(normal=lambda: True), result)
+
+    async def run():
+        task = asyncio.create_task(navigation.wait_for_table())
+        for target, stage, outcome in [(alignment, 'navigation', first_status), (goal, 'table_approach', 'succeeded')]:
+            while not task.done() and (adapter.goal is None or adapter.pending):
+                await asyncio.sleep(.01)
+            if task.done():
+                await task
+            assert adapter.goal == target and result['stage'] == stage
+            for state in ('pursuing', outcome):
+                adapter.receive(dict(type='nav.status', payload=dict(state=state, stamp_ms=time.time_ns()//1_000_000 + 1)))
+            if outcome != 'succeeded':
+                with pytest.raises(RuntimeError, match='桌前对齐'):
+                    await task
+                return
+        await task
+
+    asyncio.run(run())
+    submitted = [body for _, path, body in robot.calls if path.endswith('/nav/goal')]
+    assert submitted == ([alignment, goal] if first_status == 'succeeded' else [alignment])
+    assert not any(path.endswith('/tour/start') for _, path, _ in robot.calls)
+
+
 def test_no_goal_when_no_side_is_reachable():
     with pytest.raises(ValueError, match='可达目标'):
-        approach_goal(dict(x=0., y=0., outline=[[-.4,-.3],[.4,-.3],[0,.3]]), dict(x=1., y=0.), lambda x,y,yaw: (x+.2,y), .05)
+        approach_goals(dict(x=0., y=0., outline=[[-.4,-.3],[.4,-.3],[0,.3]]), dict(x=1., y=0.), lambda x, y, yaw, *, start: (x+.2,y), .05)
 
 
 def test_match_table_uses_the_present_table_and_handles_ambiguous_scans():
@@ -71,7 +137,7 @@ def test_rescan_updates_preview_and_dispatch_uses_it_without_scanning(tmp_path, 
     adapter = Adapter(robot, tmp_path/'data', tmp_path/'maps')
     adapter.refresh()
     adapter.pose = dict(x=0, y=0, yaw=0)
-    adapter.demo_planner = SimpleNamespace(plan=lambda x, y, yaw: (x, y), footprint=lambda: FOOTPRINT)
+    adapter.demo_planner = SimpleNamespace(plan=lambda x, y, yaw, *, start: (x, y), footprint=lambda: FOOTPRINT)
     locations = iter([1., 4.])
 
     def send_cloud(x, stamp):
@@ -118,7 +184,7 @@ def test_extra_scans_only_after_insufficient_geometry(tmp_path, monkeypatch):
     adapter = Adapter(Robot(), tmp_path/'data', tmp_path/'maps')
     adapter.refresh()
     adapter.pose = dict(x=0, y=0, yaw=0)
-    adapter.demo_planner = SimpleNamespace(footprint=lambda: FOOTPRINT, plan=lambda x,y,yaw: (x,y))
+    adapter.demo_planner = SimpleNamespace(footprint=lambda: FOOTPRINT, plan=lambda x, y, yaw, *, start: (x,y))
     waits = []
     def collect(seconds):
         waits.append(seconds)
@@ -231,7 +297,7 @@ def test_table_match_receives_clouds_between_head_turnarounds(tmp_path, monkeypa
     adapter.pose = dict(x=0, y=0, yaw=0)
     adapter.ws_connected = True
     adapter.receive_gait({'current': {'name': 'com.bxi.basic_actions/normal'}})
-    adapter.demo_planner = SimpleNamespace(footprint=lambda: FOOTPRINT, plan=lambda x,y,yaw: (x,y))
+    adapter.demo_planner = SimpleNamespace(footprint=lambda: FOOTPRINT, plan=lambda x, y, yaw, *, start: (x,y))
     clock = [time.time()]
     monkeypatch.setattr(time, 'time', lambda: clock[0])
     def frame_after(delay):

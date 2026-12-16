@@ -517,9 +517,12 @@ const {draw, fit, setPoseTarget, unproject, hitAt, heightRange, heightColorCss} 
       drawRobotFootprint(project,renderPose,current);
       arrow(project,renderPose,current?'#34d399':'#6b7c8e',current?(state.mode==='mapping'?'建图位置':'BXI'):'历史位置');
     }
-    if(state?.goal)arrow(project,state.goal,'#f5b952','执行目标',{pulse:state?.mode==='navigating'});
-    if(demoView && demoTask.showPlan && state?.demo_plan){
-      const {table,goal}=state.demo_plan;
+    const demoPlan=demoView && demoTask.showPlan && state?.demo_plan;
+    const alignment=demoPlan?.alignment;
+    const aligning=alignment && state.goal?.x===alignment.x && state.goal.y===alignment.y;
+    if(state?.goal && !aligning)arrow(project,state.goal,'#f5b952','执行目标',{pulse:state.mode==='navigating'});
+    if(demoPlan){
+      const {table,goal}=demoPlan;
       const [x,y]=project([table.x,table.y,0]);
       const footprint=state.demo_plan.footprint;
       if(footprint?.length){
@@ -527,11 +530,15 @@ const {draw, fit, setPoseTarget, unproject, hitAt, heightRange, heightColorCss} 
         const boundary=[...footprint,footprint[0]].map(([x,y])=>[goal.x+c*x-s*y,goal.y+s*x+c*y,0]);
         line(project,boundary,'#f7d070',1.5,[4,3]);
       }
+      if(alignment){
+        line(project,[[alignment.x,alignment.y,0],[goal.x,goal.y,0]],'#65ddcf',1.5,[4,5]);
+        arrow(project,alignment,'#65ddcf','1 米对齐点',{pulse:aligning});
+      }
       if(table.outline?.length)line(project,[...table.outline,table.outline[0]].map(([x,y])=>[x,y,0]),'#65ddcf',1.5);
       line(project,[[table.x,table.y,0],[goal.x,goal.y,0]],'#65ddcf',1.5,[4,5]);
       ctx.beginPath();ctx.arc(x,y,5,0,2*Math.PI);ctx.fillStyle='#65ddcf';ctx.fill();
       drawPill(x+9,y-23,'现场桌心','#65ddcf');
-      if(!state.goal){
+      if(!state.goal || aligning){
         arrow(project,goal,'#f7d070','');
         const [gx,gy]=project([goal.x,goal.y,0]);
         drawPill(gx+9,gy+(y>=gy?-28:12),'目标 · 停靠朝向','#f7d070');

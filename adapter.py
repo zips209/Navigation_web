@@ -497,7 +497,7 @@ class Adapter:
         self.head_scan.sweep(allowed, lambda yaw: None, finished=finished)
 
     def plan_demo_table(self):
-        from demo_table import DemoPlanner, InsufficientTableScan, approach_goal, match_table, imu_edge_distance
+        from demo_table import DemoPlanner, InsufficientTableScan, approach_goals, match_table, imu_edge_distance
         with self.lock:
             self.demo_plan = None
         self.refresh()
@@ -563,7 +563,7 @@ class Adapter:
                 self.demo_planner = DemoPlanner(self.ownership.node)
             cell = next((m.get('resolution', .05) for m in self.maps if m['id']==identifier), .05)
             footprint = self.demo_planner.footprint()
-            goal = approach_goal(table, robot, self.demo_planner.plan, cell)
+            alignment, goal = approach_goals(table, robot, self.demo_planner.plan, cell)
             position = np.array([goal['x'], goal['y']])
             edge_distance = imu_edge_distance(table['outline'], position)
             if self.scan_cancel.is_set():
@@ -573,7 +573,7 @@ class Adapter:
                 if (self.scan_cancel.is_set() or self.demo_capture is not capture or self.runtime.get('transition_id') != transition
                         or self.runtime.get('active_map_id') != identifier):
                     raise ValueError('定位已变化，请重新生成桌前目标。')
-                self.demo_plan = dict(id=uuid.uuid4().hex, map_id=identifier, table=table, goal=goal,
+                self.demo_plan = dict(id=uuid.uuid4().hex, map_id=identifier, table=table, alignment=alignment, goal=goal,
                                       imu_edge_distance=edge_distance, footprint=footprint, scan_ms=max(frames))
                 return self.demo_plan
         finally:
@@ -596,7 +596,7 @@ class Adapter:
                     raise ValueError('已有导航任务正在执行。')
                 if self.estop_active or self._estop_epoch!=estop_epoch:
                     raise ValueError('已暂停本次桌前导航。')
-            goals=[plan['goal']]
+            goals=[plan['alignment'] if args.get('align') else plan['goal']]
             map_id=plan['map_id']
         if not goals:raise ValueError('请先标记目标点')
         self.require_localized(map_id)

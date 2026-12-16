@@ -65,6 +65,7 @@ def match_table(frames):
     return matches[0]
 
 
+ALIGNMENT_EDGE_DISTANCE = 1.0
 TABLE_EDGE_DISTANCE = 0.30
 
 
@@ -86,24 +87,29 @@ def imu_edge_distance(outline, position):
     return float(np.linalg.norm(position - nearest_edge(polygon, position)))
 
 
-def approach_goal(table, robot, plan, resolution):
+def approach_goals(table, robot, plan, resolution):
+    """Choose one approach ray for both the heading alignment and final stop."""
     center = np.array([table['x'], table['y']])
     polygon = np.asarray(table['outline'])
-    outer = np.linalg.norm(polygon-center, axis=1).max() + 2 * TABLE_EDGE_DISTANCE
+    outer = np.linalg.norm(polygon-center, axis=1).max() + 2 * ALIGNMENT_EDGE_DISTANCE
     bearing = math.atan2(robot['y'] - table['y'], robot['x'] - table['x'])
     for offset in (0, 1, -1, 2, -2, 3, -3, 4):
         angle = bearing + offset * math.pi / 4
         direction = np.array([math.cos(angle), math.sin(angle)])
-        radius = brentq(lambda r: imu_edge_distance(polygon, center + r*direction) - TABLE_EDGE_DISTANCE,
-                        0, outer)
-        x, y = center + radius * direction
-        yaw = math.atan2(table['y'] - y, table['x'] - x)
-        end = plan(x, y, yaw)
-        # Smac returns cell centers. A fallback farther away does not establish
-        # reachability of this target. Keep the exact metric pose for navigation.
-        if end is not None and math.dist(end, (x, y)) <= resolution / math.sqrt(2) + 1e-6:
-            return dict(x=float(x), y=float(y), yaw=yaw)
-    raise ValueError('规划器未找到 IMU 距最近桌沿 0.30 米的可达目标。')
+        yaw = math.atan2(-direction[1], -direction[0])
+        goals = []
+        for distance in (ALIGNMENT_EDGE_DISTANCE, TABLE_EDGE_DISTANCE):
+            radius = brentq(lambda r: imu_edge_distance(polygon, center + r*direction) - distance,
+                            0, outer)
+            x, y = center + radius * direction
+            end = plan(x, y, yaw, start=goals[0] if goals else None)
+            # Smac returns cell centers. Reject a fallback away from either target.
+            if end is None or math.dist(end, (x, y)) > resolution / math.sqrt(2) + 1e-6:
+                break
+            goals.append(dict(x=float(x), y=float(y), yaw=yaw))
+        else:
+            return goals
+    raise ValueError('规划器未找到距桌沿 1 米的对齐点和 0.30 米的可达目标。')
 
 
 class DemoPlanner:
@@ -130,18 +136,24 @@ class DemoPlanner:
         result = self.response(self.parameters.call_async(GetParameters.Request(names=['footprint'])), 3)
         return json.loads(result.values[0].string_value)
 
-    def plan(self, x, y, yaw):
+    @staticmethod
+    def _set_pose(target, x, y, yaw):
+        target.header.frame_id = 'map'
+        target.pose.position.x = x
+        target.pose.position.y = y
+        target.pose.orientation.z = math.sin(yaw / 2)
+        target.pose.orientation.w = math.cos(yaw / 2)
+
+    def plan(self, x, y, yaw, *, start=None):
         from action_msgs.msg import GoalStatus
         if not self.client.wait_for_server(timeout_sec=3):
             raise ValueError('全局规划器尚未就绪。')
         request = self.action.Goal()
-        request.goal.header.frame_id = 'map'
-        request.goal.pose.position.x = x
-        request.goal.pose.position.y = y
-        request.goal.pose.orientation.z = math.sin(yaw / 2)
-        request.goal.pose.orientation.w = math.cos(yaw / 2)
+        self._set_pose(request.goal, x, y, yaw)
         request.planner_id = 'SmacPlanner'
-        request.use_start = False
+        request.use_start = start is not None
+        if start is not None:
+            self._set_pose(request.start, **start)
         # The ownership node already spins on a separate executor thread.
         handle = self.response(self.client.send_goal_async(request), 5)
         if not handle.accepted:

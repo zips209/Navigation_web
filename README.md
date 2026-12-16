@@ -47,6 +47,8 @@ sudo systemctl disable --now bxi-navigation-web.service
 
 ## 抓取与控制器接口
 
+- Demo 按机器人 IMU 到最近桌沿的水平距离规划两个同向目标。先在距桌沿约 1 米处朝向桌心，导航确认到达后沿同一直线接近原来的 0.30 米抓取点。两段都使用 Nav2 单点导航和避障，第二段到达后才切换抓取姿态。
+
 - 点击「开始演示」后，抓取服务使用本轮实际选定的模型。前往桌前时并行预热千问，连接部署端并确认就绪后，从头部、左腕、右腕各取一张新图。左腕话题默认是 `/hardware/left_wrist_camera/color/image_raw`，可用 `camera_topics.left` 指定。
 - 4090 从该模型的 `task_options` 取候选，只有默认提示词时使用 `task`。千问只返回编号，后端按编号取原文。同一任务的所有 `start` 复用此提示词，下一任务重新选择。任务目录的 `result.json` 保存 `policy_task` 和 `prompt`，其中 `capture_ms` 是取帧和编码耗时，`total_ms` 是取帧到获得选择的总耗时，`qwen_ms` 包含 `load_ms`。
 - 4090 端将 `plugins/bxi_table_grasp/prompt_service.py` 放在抓取服务的 `service.py` 旁。在 `service.py` 导入 `from .prompt_service import install_prompt_routes`，在 `create_table_grasp_app` 返回前调用 `install_prompt_routes(app, service, options, authorize)`，重启抓取服务即可注册 `POST /api/v1/grasp-prompt/warmup` 和 `POST /api/v1/grasp-prompt`。沿用原服务共享密钥和 Ollama 配置。
