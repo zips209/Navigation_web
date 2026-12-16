@@ -3,7 +3,7 @@ const demoTask = (() => {
   const phases = {idle:'待开始',starting:'正在准备演示',scanning:'正在扫描小桌',delivery_endpoint:'核对搬运终点',preload:'加载抓取模型',
     standby:'检查部署服务',hold_pose:'保持当前姿态',
     navigation:'正在前往桌前',handoff:'已到桌前，正在切换部署姿态',connect:'正在连接机器人',
-    prompt:'千问正在根据三路画面选择提示词',inference:'正在推理抓取',
+    prompt:'模型正在思考',inference:'正在推理抓取',
     hold:'正在停止并保持夹持',capture:'正在采集两路验收图像',qwen:'千问正在判断抓取结果',
     carry_preparation:'正在准备搬运',
     carry_return_to_start:'双臂回到初始姿势',
