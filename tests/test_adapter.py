@@ -68,7 +68,7 @@ def test_demo_endpoint_without_routes(adapter, tmp_path, monkeypatch):
     grasp=WorkbenchGrasp(adapter, config)
     adapter.demo_plan={'id':'plan','map_id':'m'}
     adapter.client.calls.clear()
-    with pytest.raises(ValueError, match='搬运终点'):
+    with pytest.raises(ValueError, match='演示终点'):
         grasp.start({'plan_id':'plan'},skip_grasp=True)
 
     pose={'x':1.1,'y':-.7,'yaw':2.4}

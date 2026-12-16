@@ -78,7 +78,7 @@ function demoStatus(map,loaded,localized){
     return ['正在定位',demoSweep?'10 秒未定位将自动转头补扫':'可在「实时导航」中手动标记位置和朝向'];
   }
   if(task)return task;
-  if(!state.demo_endpoint)return ['请设置搬运终点','在「演示地图」下方打开「演示搬运终点」'];
+  if(!state.demo_endpoint)return ['请设置演示终点','在「演示地图」下方打开「演示终点」'];
   if(state.control?.stick_active)return ['手柄正在控制','松开手柄后可开始演示'];
   if(state.goal || state.mode!=='ready')return ['等待导航空闲'];
   if(!state.pose)return ['已定位，正在获取机器人位置'];
