@@ -111,7 +111,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(body,dict) or not isinstance(body.get('op'),str):raise ValueError('操作格式不正确')
                     if body['op']=='estop':
                         self.server.grasp.cancel();result=a.emergency_stop()
-                    elif body['op'] in ('start_mapping','save_mapping','select_map','relocate','demo_plan',
+                    elif body['op'] in ('start_mapping','save_mapping','select_map','relocate','demo_plan','demo_localize_scan',
                                          'navigate','demo_navigate','pause','resume','cancel','clear_estop','stop_services') and self.server.grasp.snapshot()['active']:
                         return self.reply(409,{'error':'抓取任务正在运行，可使用结束抓取任务或导航急停'})
                     elif body['op']=='demo_navigate' and body.get('auto_grasp') is True:

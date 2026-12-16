@@ -137,6 +137,41 @@ def test_extra_scans_only_after_insufficient_geometry(tmp_path, monkeypatch):
     assert adapter.snapshot()['table_clearance'] == pytest.approx(.6)
 
 
+def test_localization_scan_is_once_per_transition_and_stops_when_localized(tmp_path):
+    from types import SimpleNamespace
+    from adapter import Adapter
+    from test_adapter import Robot
+
+    robot = Robot()
+    adapter = Adapter(robot, tmp_path)
+    adapter.ws_connected = True
+    adapter.receive_gait({'current': {'name': 'com.bxi.basic_actions/normal'}})
+    attempts = []
+
+    def sweep(allowed, observe, *, finished):
+        assert allowed() and not finished()
+        attempts.append(True)
+        robot.runtime.update(current_mode='navigation', localized=True)
+        adapter.refresh()
+        assert finished() and allowed()  # Stop scanning but still allow re-centering.
+        adapter.control_state['stick_active'] = True
+        assert not allowed()
+        adapter.control_state.clear()
+
+    adapter.head_scan = SimpleNamespace(sweep=sweep)
+    args = dict(map_id='m', transition_id='v1')
+    adapter.command('demo_localize_scan', args)
+    assert not attempts
+    robot.runtime.update(current_mode='localizing', localized=False)
+    with pytest.raises(ValueError):
+        adapter.command('demo_localize_scan', dict(args, transition_id='old'))
+    adapter.command('demo_localize_scan', args)
+    robot.runtime.update(current_mode='localizing', localized=False)
+    adapter.command('demo_localize_scan', args)
+    assert len(attempts) == 1
+    assert all(method == 'GET' for method, _, _ in robot.calls)
+
+
 def test_scan_slews_yaw_only_and_returns_to_center(monkeypatch):
     from types import SimpleNamespace
     from head_scan import HeadScan
@@ -164,6 +199,22 @@ def test_scan_slews_yaw_only_and_returns_to_center(monkeypatch):
     assert max(np.abs(np.diff(sent)))<=scan.yaw_speed*.04+1e-8
     with pytest.raises(ValueError,match='控制状态'):
         scan._look(SimpleNamespace(publish=publish),msg,.2,lambda: False,views.append)
+
+    # Localization succeeds midway through the first turn. Only recenter afterwards.
+    import sys
+    sent.clear()
+    views.clear()
+    monkeypatch.setitem(sys.modules, 'communication.msg', SimpleNamespace(ActuatorCmds=lambda: msg))
+    scan.qos = None
+    scan.node.count_publishers = lambda topic: int(hasattr(scan.node, 'publisher'))
+    def create_publisher(*args):
+        scan.node.publisher = SimpleNamespace(publish=publish)
+        return scan.node.publisher
+    scan.node.create_publisher = create_publisher
+    scan.node.destroy_publisher = lambda publisher: delattr(scan.node, 'publisher')
+    scan.sweep(lambda: True, views.append, finished=lambda: actual[0] >= .2)
+    assert views == [0.] and .2 <= max(sent) < scan.look_angle
+    assert sent[-1] == pytest.approx(0.) and not hasattr(scan.node, 'publisher')
 
 
 def test_table_match_receives_clouds_between_head_turnarounds(tmp_path, monkeypatch):

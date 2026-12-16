@@ -1,4 +1,4 @@
-"""Stationary table search using the head yaw joint of the ELF3."""
+"""Stationary head sweep for localization and table search."""
 import math
 import time
 
@@ -30,7 +30,7 @@ class HeadScan:
             raise ValueError('头部角度反馈中断，请检查头部关节。')
         return sample[1]
 
-    def sweep(self, allowed, observe):
+    def sweep(self, allowed, observe, *, finished=None):
         from communication.msg import ActuatorCmds
         topic = '/hardware/actuators_cmds_override'
         if self.node.count_publishers(topic):
@@ -40,8 +40,9 @@ class HeadScan:
         msg.actuators_name = [self.yaw_joint]
         msg.kp, msg.kd = [16.747], [1.066]
         try:
-            self._look(publisher, msg, self.look_angle, allowed, observe)
-            self._look(publisher, msg, -self.look_angle, allowed, observe)
+            for angle in (self.look_angle, -self.look_angle):
+                if not self._look(publisher, msg, angle, allowed, observe, finished):
+                    break
         finally:
             try:
                 if allowed() and self.node.count_publishers(topic) == 1:
@@ -51,7 +52,7 @@ class HeadScan:
                 # into its active gait. Never send an all-joint release.
                 self.node.destroy_publisher(publisher)
 
-    def _look(self, publisher, msg, target, allowed, observe):
+    def _look(self, publisher, msg, target, allowed, observe, finished=None):
         start = self.yaw()
         begin = time.monotonic()
         travel = abs(target-start)/self.yaw_speed
@@ -60,6 +61,8 @@ class HeadScan:
             now = time.monotonic()
             if not allowed() or self.node.count_publishers('/hardware/actuators_cmds_override') != 1:
                 raise ValueError('控制状态已变化，已结束头部扫描。')
+            if finished and finished():
+                return False
             measured = self.yaw()
             amount = min(abs(target-start), (now-begin)*self.yaw_speed)
             msg.pos = [start + math.copysign(amount, target-start)]
@@ -72,7 +75,7 @@ class HeadScan:
                 # Reverse at the side angles. Only wait at center for the
                 # stationary base pose used to plan the approach.
                 if target != 0. or now-settled >= 1.25:
-                    return
+                    return True
             else:
                 settled = None
             if now-begin > travel+4:

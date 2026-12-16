@@ -148,8 +148,35 @@ with tempfile.TemporaryDirectory() as temp,sync_playwright() as p:
         page.wait_for_function("() => state?.mode==='idle' && !busy")
         assert stop_services.is_disabled()
         assert ('PUT','/api/v1/runtime/mode',{'mode':'idle'}) in robot.calls
+        # Demo waits once, then offers the same initial-pose arrow as the live view.
+        from types import SimpleNamespace
+        scans=[]
+        a.head_scan=SimpleNamespace(sweep=lambda *args,**kwargs: scans.append('sweep'))
+        page.locator('#nav-demo-tab').click()
+        page.locator('#demo-load').click()
+        page.wait_for_function("() => !!demoSweep && state.mode==='localizing'")
+        assert page.evaluate("() => demoSweep.at-performance.now()>8000")
+        assert not scans
+        a.receive_gait({'current':{'name':'com.bxi.basic_actions/normal'}})
+        page.evaluate("() => {demoSweep.at=0;checkDemoLocalization();}")
+        page.wait_for_function("() => !busy && !demoSweep")
+        assert scans==['sweep']
+        # A manual initial pose also cancels a still-pending scan.
+        page.evaluate("() => {demoSweep={mapId:state.map,transition:state.runtime.transition_id,at:performance.now()+10000};}")
+        page.locator('#demo-mark').click()
+        assert page.evaluate("() => !demoSweep") and page.locator('#demo-end-draw').is_disabled()
+        box=page.locator('#map').bounding_box()
+        x=box['x']+box['width']/2;y=box['y']+box['height']/2
+        page.mouse.move(x,y);page.mouse.down();page.mouse.move(x,y-60,steps=5);page.mouse.up()
+        assert page.evaluate("() => selectionKind==='location' && !demoEndDraft")
+        page.locator('#demo-relocate').click()
+        page.wait_for_function("() => !busy && !!localizationFeedback")
+        assert [c for c in robot.calls if c[1].endswith('/initial_pose')][-1][2]['yaw']==1.5707963267948966
+        robot.runtime.update(current_mode='navigation',localized=True);a.refresh()
+        page.wait_for_function("() => state.mode==='ready' && !selection")
+        assert page.locator('#demo-relocation').is_hidden()
         assert not errors,errors
-        result={'flows':['mapping start/save','map activation','initial pose','demo endpoint from pose and arrow','route save','single navigate/pause/resume/cancel','multi navigate/pause/resume/stop','stop services from topbar'],'errors':errors,'robot':'isolated mock'}
+        result={'flows':['mapping start/save','map activation','initial pose','demo endpoint from pose and arrow','route save','single navigate/pause/resume/cancel','multi navigate/pause/resume/stop','stop services from topbar','demo localization sweep and manual pose'],'errors':errors,'robot':'isolated mock'}
         (Path(__file__).resolve().parents[1]/'validation'/'browser-flow.json').write_text(json.dumps(result,ensure_ascii=False,indent=2))
         print(json.dumps(result,ensure_ascii=False))
     finally:browser.close();server.shutdown();server.server_close()

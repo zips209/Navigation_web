@@ -37,6 +37,7 @@ class Adapter:
         self._tf=None;self._visual_after_ms=0
         self.demo_plan=None
         self.head_scan=None
+        self._swept_transition=None
         self.demo_capture=None
         self.demo_planner=None
         self.ownership=None;self.control_state={};self.control_error=''
@@ -464,6 +465,33 @@ class Adapter:
         self.api('PUT',f'/api/v1/maps/{map_id}/routes/{route_id}',dict(name=name,waypoints=waypoints,segments=[]))
         return route_id,waypoints
 
+    def _can_sweep(self, epoch):
+        return (not self.stop.is_set() and not self.estop_active and self._estop_epoch == epoch
+                and not self._has_task() and not self.control_state.get('stick_active')
+                and self.ws_connected and self.bridge and self.gait and not self.gait.get('in_transition')
+                and time.monotonic() - self.gait_received < 2
+                and self.gait['name'] in ('com.bxi.basic_actions/normal', 'com.bxi.basic_actions/pd_brake'))
+
+    def sweep_for_localization(self, map_id, transition):
+        epoch = self._estop_epoch
+        self.refresh()
+
+        def allowed():
+            with self.lock:
+                r = self.runtime
+                return (self._can_sweep(epoch) and r.get('transition_id') == transition
+                        and r.get('active_map_id') == map_id and r.get('desired_mode') == 'navigation')
+
+        with self.lock:
+            if (self.runtime.get('current_mode') != 'localizing' or self.runtime.get('localized')
+                    or self._swept_transition == transition):
+                return
+            if not self.head_scan or not allowed():
+                raise ValueError('当前无法转头补扫，请标记机器人位置和朝向后重定位。')
+            self._swept_transition = transition
+        # The localization node already consumes live scans. No initial pose is synthesized.
+        self.head_scan.sweep(allowed, lambda yaw: None, finished=lambda: self.runtime.get('localized'))
+
     def plan_demo_table(self):
         from demo_table import DemoPlanner, InsufficientTableScan, approach_goal, match_table, imu_edge_distance
         with self.lock:
@@ -485,12 +513,7 @@ class Adapter:
         try:
             def can_sweep():
                 with self.lock:
-                    return (self.demo_capture is capture and not self.stop.is_set() and not self.estop_active
-                            and not self._has_task() and not self.control_state.get('stick_active')
-                            and self._estop_epoch==epoch and self.ws_connected and self.bridge
-                            and self.gait and not self.gait.get('in_transition')
-                            and time.monotonic()-self.gait_received<2
-                            and self.gait['name'] in ('com.bxi.basic_actions/normal','com.bxi.basic_actions/pd_brake'))
+                    return self.demo_capture is capture and self._can_sweep(epoch)
             def reached(yaw):
                 nonlocal sweep_end_ms
                 with self.lock:
@@ -635,6 +658,8 @@ class Adapter:
                     if identifier not in [m['id'] for m in self.maps]:raise ValueError('请选择有效地图')
                     route,_=self.save_route(identifier,args.get('items',[]),args.get('name',''),args.get('route_id'))
                     result={'route_id':route}
+                elif op=='demo_localize_scan':
+                    self.sweep_for_localization(args['map_id'], args['transition_id'])
                 elif op=='demo_plan':
                     self.plan_demo_table()
                 elif op in ('navigate','demo_navigate'):
