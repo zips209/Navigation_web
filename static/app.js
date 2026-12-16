@@ -56,7 +56,7 @@ const commandMessages = {
   relocate:'正在重定位，请等待反馈。',
   navigate:'目标已提交，请等待导航反馈。',
   demo_plan:'已匹配小桌，已显示桌前目标。',
-  demo_navigate:'已确认桌前目标，到达后切换姿态，跳过抓取并继续搬运流程。',
+  demo_navigate:'已确认桌前目标，到达后切换姿态，抓取成功后继续搬运。',
   pause:'暂停请求已提交。',
   resume:'恢复导航请求已提交。',
   cancel:'结束请求已提交。',

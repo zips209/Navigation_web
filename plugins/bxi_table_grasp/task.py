@@ -36,12 +36,11 @@ def identity(state):
     return state["connection_id"], state["robot"].get("session_id"), state["generation"]
 
 
-async def capture_cameras(config, connection, session, stop_id, *, pose_only=False):
+async def capture_cameras(config, connection, session, stop_id):
     timeout = config["camera_timeout_s"]
     command = shlex.join(["bash", "-c", 'source /opt/ros/humble/setup.bash && exec /usr/bin/python3 - "$@"',
                           "table-grasp-snapshot", connection, session, str(stop_id), str(timeout),
-                          config["camera_topics"]["head"], config["camera_topics"]["right"],
-                          *(["--pose-only"] if pose_only else [])])
+                          config["camera_topics"]["head"], config["camera_topics"]["right"]])
     process = await asyncio.create_subprocess_exec(
         "ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=5",
         "--", config["ssh_host"], command, stdin=asyncio.subprocess.PIPE,
@@ -173,8 +172,7 @@ class GraspTask:
                 raise RuntimeError("当前搬运 Mod 缺少回初始姿态、下放和平视的顺序动作")
             return state.get("active") is True and state.get("phase") == "ready"
 
-        info_state = await after(info, ready, self.config["bxi"]["deployment_timeout_s"], "机器人部署复位")
-        self.state_names = info_state["profile_spec"]["state_names"]
+        await after(info, ready, self.config["bxi"]["deployment_timeout_s"], "机器人部署复位")
 
     async def warm_prompt(self):
         # Loading Qwen can overlap navigation. Only the actual choice is required.
@@ -207,7 +205,13 @@ class GraspTask:
             payload = {"robot_ip": self.config["robot_ip"], "bootstrap_port": self.config["bootstrap_port"]}
             if self.config.get("head_capture_size") is not None:
                 payload["head_capture_size"] = self.config["head_capture_size"]
-            connected = await self.command("connect", **payload)
+            # A canceled CONNECT may still take effect. Resolve its owner before cleanup.
+            connecting = asyncio.create_task(self.command("connect", **payload))
+            try:
+                connected = await asyncio.shield(connecting)
+            except asyncio.CancelledError:
+                self.result["connection_id"] = (await connecting)["connection_id"]
+                raise
             connection, session, _ = identity(connected)
             self.result.update(connection_id=connection, start_session_id=session)
             if connected["robot"].get("phase") != "ready" or not session:
@@ -215,6 +219,25 @@ class GraspTask:
         return connected
 
     async def execute(self):
+        try:
+            await self.run()
+        finally:
+            connection = self.result.get("connection_id")
+            if connection:
+                stage = self.result["stage"]
+                self.result["stage"] = "stop_gripper_control"
+                try:
+                    await self.navigation.gripper.stop_control(connection, self.config["operations_timeout_s"])
+                    self.result["gripper_stopped"] = True
+                except Exception as exc:
+                    self.result["gripper_stop_error"] = str(exc)
+                finally:
+                    self.result["stage"] = stage
+        if "gripper_stop_error" in self.result:
+            raise RuntimeError(self.result["gripper_stop_error"])
+        self.result["stage"] = "complete"
+
+    async def run(self):
         destination = self.config.get("delivery")
         if destination:
             self.result["stage"] = "delivery_endpoint"
@@ -241,10 +264,9 @@ class GraspTask:
         if hold_identity is None:
             if destination:
                 self.result["delivery"]["status"] = "skipped"
-            return
+            raise RuntimeError(f"抓取验收中断：{self.result['reason']}")
         if destination:
             await self.deliver(destination, hold_identity)
-        self.result["stage"] = "complete"
 
     def confirm_hold(self, owned, held):
         hold_identity = identity(held)
@@ -268,20 +290,6 @@ class GraspTask:
                 return None
             if self.result["decision"] == "success":
                 return hold_identity
-
-    async def record_grasp_pose(self, owned):
-        self.result["stage"] = "record_grasp_pose"
-        pose = await self.capture(self.config, owned[0], owned[1], self.result["requests"]["stop"], pose_only=True)
-        # Use the field order advertised by the deployment that accepted this task.
-        values = pose.pop("state")
-        pose["joints_rad"] = dict(zip(self.state_names[:-2], values[:-2], strict=True))
-        pose["gripper_open_fraction"] = dict(zip(self.state_names[-2:], values[-2:], strict=True))
-        path = self.directory / "grasp_pose.json"
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(pose, ensure_ascii=False, indent=2) + "\n")
-        temporary.replace(path)
-        self.result["grasp_pose"] = path.name
-        return pose
 
     async def grasp_once(self, owned, actions_before):
         try:
@@ -319,8 +327,6 @@ class GraspTask:
             delivery["retried"] = True
 
         try:
-            if not self.skip_grasp:
-                await self.record_grasp_pose(owned)
             self.result["stage"] = "carry_preparation"
             await self.command("carry", record_as="carry_lower", session_id=owned[1], lower_arms=True)
             await after(self.status, prepared, self.config["operations_timeout_s"], "手臂下放和头部平视到位")
@@ -337,19 +343,8 @@ class GraspTask:
             delivery["status"] = "navigating"
             await self.navigation.run_delivery(destination, on_retry=record_retry)
             delivery["status"] = "arrived"
-            self.result["stage"] = "open_grippers"
-            await self.navigation.gripper.open(owned[1], self.config["operations_timeout_s"])
-            delivery["status"] = "opened"
         except BaseException:
             delivery["status"] = "interrupted"
-            # Only the preparation phase still belongs to the deployment session.
-            if self.result["stage"] in CARRY_STAGES | {"carry_preparation", "return_to_normal"}:
-                try:
-                    current = await self.status()
-                    if identity(current) == owned and current["robot"].get("phase") == "holding":
-                        await self.command("stop", record_as="delivery_stop")
-                except Exception as exc:
-                    self.result["stop_recovery_error"] = str(exc)
             raise
 
     async def wait_for_attempt(self, state, owned, actions_before):

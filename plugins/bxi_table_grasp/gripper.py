@@ -13,7 +13,7 @@ class GripperClient:
         self.adapter = adapter
         self.message = String
         self.handoff = node.create_publisher(String, "/bxi/gripper/hold_for_normal", 1)
-        self.release = node.create_publisher(String, "/bxi/gripper/open", 1)
+        self.stop = node.create_publisher(String, "/bxi/gripper/stop_control", 1)
         self.latest = (0., {})
         self.subscription = node.create_subscription(String, "/bxi/gripper/status", self.receive, 1)
 
@@ -47,19 +47,13 @@ class GripperClient:
             await asyncio.sleep(.05)
         raise TimeoutError("等待正常步态和夹爪交接超时")
 
-    async def open(self, session, timeout):
-        self.require_holding(session)
-        with self.adapter.lock:
-            control = self.adapter.control_state
-            if self.adapter.estop_active or control.get("manual") or control.get("stick_active"):
-                raise RuntimeError("急停或手柄接管，未打开夹爪")
-            self.release.publish(self.message(data=session))
+    async def stop_control(self, connection, timeout):
+        # STOP rotates the inference session. The connection owns all its attempts.
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            phase = self.phase(session)
-            if not self.normal() or not phase:
-                raise RuntimeError("开爪期间正常步态或夹爪反馈中断")
-            if phase == "opened":
+            self.stop.publish(self.message(data=connection))
+            await asyncio.sleep(.1)
+            _, status = self.latest
+            if status.get("connection_id") == connection and status.get("phase") == "stopped":
                 return
-            await asyncio.sleep(.05)
-        raise TimeoutError("等待双夹爪打开超时")
+        raise TimeoutError("未收到本次夹爪控制停止回执")

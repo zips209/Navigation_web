@@ -91,7 +91,7 @@ class WorkbenchNavigation(BxiNavigation):
                         return
                     elif accepted and state == "failed":
                         raise SingleGoalFailed(f"{label}未完成：{nav.get('error_code') or state}")
-                    elif accepted and state in ("canceled", "paused"):
+                    elif accepted and state == "canceled":
                         raise RuntimeError(f"{label}未完成：{nav.get('error_code') or state}")
                 await asyncio.sleep(.15)
             raise TimeoutError(f"等待{label}到达超时" if accepted else f"BXI 尚未确认新的{label}目标")
@@ -163,12 +163,11 @@ class WorkbenchNavigation(BxiNavigation):
         return await asyncio.to_thread(self.adapter.api, method, path, payload)
 
 
-async def capture_on_robot(config, connection, session, stop_id, *, pose_only=False):
+async def capture_on_robot(config, connection, session, stop_id):
     timeout = config["camera_timeout_s"]
     process = await asyncio.create_subprocess_exec(
         sys.executable, str(Path(__file__).with_name("capture.py")), connection, session, str(stop_id), str(timeout),
         config["camera_topics"]["head"], config["camera_topics"]["right"],
-        *(["--pose-only"] if pose_only else []),
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     try:
         stdout, stderr = await asyncio.wait_for(process.communicate(), timeout + 4)
@@ -341,7 +340,7 @@ class WorkbenchGrasp:
 
     def publish(self, result, robot=None):
         fields = ("stage", "task_id", "target", "model_id", "model_source", "policy_task", "attempt", "decision", "reason", "error",
-                  "grasp_pose")
+                  "gripper_stopped", "gripper_stop_error")
         payload = {field: result[field] for field in fields if field in result}
         delivery = result.get("delivery") or {}
         payload["delivery_status"] = delivery.get("status")
@@ -375,7 +374,7 @@ class WorkbenchGrasp:
                     self.publish(result, task.robot_status)
                     with self.adapter.lock:
                         preempted = self.adapter.estop_active or bool(self.adapter.control_state.get("stick_active"))
-                    if job.cancel.is_set() or preempted:
+                    if (job.cancel.is_set() or preempted) and result["stage"] != "stop_gripper_control":
                         execution.cancel()
                         break
                     await asyncio.wait((execution,), timeout=.2)

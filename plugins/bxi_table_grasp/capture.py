@@ -5,7 +5,6 @@ import asyncio
 import base64
 import io
 import json
-import math
 import os
 import shlex
 import subprocess
@@ -69,25 +68,6 @@ async def prompt_images(node, config):
     return await asyncio.to_thread(lambda: {name: jpeg(frames[name]) for name in cameras})
 
 
-def grasp_pose(state, received_ns):
-    values = state.get("state")
-    joint_time = state.get("joint_mono")
-    gripper_times = state.get("gripper_mono") or ()
-    if (not isinstance(values, list) or len(values) != 33 or len(gripper_times) != 2
-            or not all(type(value) in (int, float) and math.isfinite(value)
-                       for value in (*values, joint_time, *gripper_times))):
-        return None
-    return {
-        "recorded_at_ns": received_ns,
-        "connection_id": state["connection_id"],
-        "session_id": state["session_id"],
-        "stop_request_id": state["last_command"]["request_id"],
-        "joint_mono": joint_time,
-        "gripper_mono": list(gripper_times),
-        "state": values,
-    }
-
-
 def take_snapshot(connection, session, stop_id, topics, timeout):
     environment = subprocess.run(["systemctl", "show", "-p", "Environment", "--value",
                                   "ros_elf_launch.service"], capture_output=True, text=True, timeout=2)
@@ -103,18 +83,15 @@ def take_snapshot(connection, session, stop_id, topics, timeout):
     rclpy.init(args=[])
     node = rclpy.create_node("bxi_table_grasp_snapshot")
     frames = {}
-    pose = None
     confirmed_ns = None
     changed = False
 
     def control(msg):
-        nonlocal confirmed_ns, changed, pose
+        nonlocal confirmed_ns, changed
         state = json.loads(msg.data)
         if holding(state, connection, session, stop_id):
             if confirmed_ns is None:
                 confirmed_ns = node.get_clock().now().nanoseconds
-            if not topics:
-                pose = grasp_pose(state, time.time_ns())
         elif confirmed_ns is not None:
             changed = True
 
@@ -132,12 +109,8 @@ def take_snapshot(connection, session, stop_id, topics, timeout):
             rclpy.spin_once(node, timeout_sec=0.1)
             if changed:
                 raise RuntimeError("取帧期间机器人退出本次保持会话")
-            if pose is not None:
-                return pose
             if len(frames) == 2:
                 return {name: {"stamp_ns": stamp, "jpeg": jpeg(msg)} for name, (stamp, msg) in frames.items()}
-        if not topics:
-            raise TimeoutError("未收到本次抓取的关节和夹爪反馈")
         raise TimeoutError("未收到本次 STOP 对应的保持状态和两路新帧")
     finally:
         node.destroy_node()
@@ -152,9 +125,8 @@ def main():
     parser.add_argument("timeout", type=float)
     parser.add_argument("head_topic")
     parser.add_argument("right_topic")
-    parser.add_argument("--pose-only", action="store_true")
     args = parser.parse_args()
-    topics = {} if args.pose_only else {"head": args.head_topic, "right": args.right_topic}
+    topics = {"head": args.head_topic, "right": args.right_topic}
     print(json.dumps(take_snapshot(args.connection, args.session, args.stop_id, topics, args.timeout)))
 
 

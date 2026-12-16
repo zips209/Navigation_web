@@ -2,11 +2,13 @@
 import asyncio
 from contextlib import asynccontextmanager
 import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
-from plugins.bxi_table_grasp.capture import grasp_pose
+from plugins.bxi_table_grasp.gripper import GripperClient
 from plugins.bxi_table_grasp.task import GraspTask
 
 
@@ -16,34 +18,11 @@ def task_for(tmp_path, info):
         assert request.headers["X-Shared-Key"] == "test-key"
         return httpx.Response(200, json=info)
 
-    async def capture(config, connection, session, stop_id, *, pose_only):
-        assert pose_only
-        return grasp_pose({"connection_id": connection, "session_id": session,
-                           "last_command": {"request_id": stop_id}, "state": list(range(31)) + [.2, .7],
-                           "joint_mono": 1, "gripper_mono": [1, 1]}, 42)
-
     config = {"model_id": "demo", "robot_ip": "localhost", "bootstrap_port": 8089,
               "bxi": {"deployment_timeout_s": 1}, "delivery": True,
               "carry_preparation": True, "inference_url": "http://localhost"}
     return GraspTask(httpx.AsyncClient(transport=httpx.MockTransport(reply)), None,
-                     config, "test-key", {"requests": {"stop": 17}}, tmp_path, capture=capture)
-
-
-def test_pose_uses_negotiated_order(tmp_path):
-    names = [f"joint_{k}" for k in reversed(range(31))] + ["left", "right"]
-    task = task_for(tmp_path, {"active": True, "phase": "ready", "table_grasp_carry": True,
-                               "table_grasp_carry_sequence": True, "profile_spec": {"state_names": names}})
-
-    async def record():
-        async with task.client:
-            await task.wait_for_bootstrap()
-            await task.record_grasp_pose(("connection", "session", 1))
-
-    asyncio.run(record())
-    pose = json.loads((tmp_path / "grasp_pose.json").read_text())
-    assert pose["joints_rad"] == dict(zip(names[:-2], range(31)))
-    assert pose["gripper_open_fraction"] == {"left": .2, "right": .7}
-    assert pose["stop_request_id"] == 17 and "state" not in pose
+                     config, "test-key", {"requests": {"stop": 17}}, tmp_path)
 
 
 @pytest.mark.parametrize("carry,reason", [(False, "搬运模式"), (True, "顺序动作")])
@@ -58,24 +37,30 @@ def test_carry_requires_live_capabilities(tmp_path, carry, reason):
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("arrived", [True, False])
-def test_demo_opens_grippers_only_after_normal_delivery(tmp_path, arrived):
+@pytest.mark.parametrize("outcome", ["arrived", "failed", "cancel", "handoff", "timeout", "verify_error"])
+def test_demo_stops_gripper_on_arrival_or_termination(tmp_path, outcome):
     events = []
     state = dict(table_grasp_plugin=True, shadow=False, connection="disconnected",
-                 running=False, model_ready=False, robot={}, generation=0)
+                 running=False, model_ready=True, loaded_model_id="demo", robot={}, generation=0,
+                 accepted_action_count=0)
 
     def reply(request):
         action = request.url.path.split("/")[-1]
         if action == "info":
             return httpx.Response(200, json=dict(active=True, phase="ready", table_grasp_carry=True,
-                                                 table_grasp_carry_sequence=True, profile_spec={"state_names": []}))
+                                                 table_grasp_carry_sequence=True))
         if action == "status":
             return httpx.Response(200, json=state)
         payload = json.loads(request.content)
         events.append(action)
         if action == "connect":
             state.update(connection="connected", connection_id="demo", robot=dict(phase="ready", session_id="0"))
+        elif action == "start":
+            assert payload["task"] == "抓瓶子"
+            state.update(running=True, accepted_action_count=1,
+                         stable_grasp=dict(session_id="0", task_completed=True))
         elif action == "stop":
+            state["running"] = False
             state["generation"] += 1
             state["robot"].update(phase="holding", session_id=str(state["generation"]))
         else:
@@ -85,10 +70,23 @@ def test_demo_opens_grippers_only_after_normal_delivery(tmp_path, arrived):
         state["recent_commands"] = [dict(request_id=len(events), command=action, status="succeeded")]
         return httpx.Response(200, json={"request_id": len(events)})
 
+    async def capture(config, connection, session, stop_id):
+        assert (connection, session, stop_id) == ("demo", "1", len(events))
+        events.append("capture")
+        return {name: {"jpeg": "YQ==", "stamp_ns": 1} for name in ("head", "right")}
+
+    async def verify(client, config, images):
+        events.append("verify")
+        if outcome == "verify_error":
+            raise RuntimeError("验收服务中断")
+        return {"decision": "success", "reason": "已夹持"}
+
     class Gripper:
-        async def open(self, session, timeout):
-            assert session == "1"
-            events.append("open")
+        async def stop_control(self, connection, timeout):
+            assert connection == "demo"
+            events.append("stop_control")
+            if outcome == "timeout":
+                raise TimeoutError("停止未确认")
 
     class Navigation:
         gripper = Gripper()
@@ -96,6 +94,8 @@ def test_demo_opens_grippers_only_after_normal_delivery(tmp_path, arrived):
         async def return_to_normal(self, session):
             assert session == "1" and state["robot"]["carry_lower_done"]
             events.append("normal")
+            if outcome == "handoff":
+                raise RuntimeError("交接失败")
             state["connection"] = "disconnected"
             state["robot"] = {}
 
@@ -122,27 +122,93 @@ def test_demo_opens_grippers_only_after_normal_delivery(tmp_path, arrived):
         async def run_delivery(self, target, on_retry):
             assert target == {"map_id": "demo", "goal": {"x": 2, "y": 3, "yaw": -.5}}
             events.append("delivery")
-            if not arrived:
+            on_retry()
+            events.append("retry")
+            if outcome == "cancel":
+                raise asyncio.CancelledError
+            if outcome == "failed":
                 raise RuntimeError("导航未到达")
 
     async def run():
-        config = dict(skip_grasp=True, model_id="unused", follow_data_platform_model=True,
+        config = dict(model_id="demo", policy_task="抓瓶子", attempt_timeout_s=1,
                       robot_ip="localhost", bootstrap_port=8089, inference_url="http://localhost",
                       bxi={"deployment_timeout_s": 1}, operations_timeout_s=1,
                       delivery={"map_id": "demo", "goal": {"x": 2, "y": 3, "yaw": -.5}},
                       carry_preparation={"retreat_steps": 2})
-        result = {"requests": {}}
+        result = {"requests": {}, "policy_task": "抓瓶子"}
         async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
-            task = GraspTask(client, Navigation(), config, "test", result, tmp_path, capture=None, verifier=None)
-            if not arrived:
-                with pytest.raises(RuntimeError, match="导航未到达"):
+            task = GraspTask(client, Navigation(), config, "test", result, tmp_path, capture=capture, verifier=verify)
+            task.warm_prompt = AsyncMock()
+            task.select_prompt = AsyncMock()
+            if outcome == "arrived":
+                await task.execute()
+                assert result["stage"] == "complete" and result["decision"] == "success"
+            else:
+                error = asyncio.CancelledError if outcome == "cancel" else RuntimeError
+                with pytest.raises(error):
                     await task.execute()
-                assert "open" not in events and result["delivery"]["status"] == "interrupted"
-                return
-            await task.execute()
-        assert result["stage"] == "complete" and result["decision"] == "skipped"
-        assert result["delivery"]["status"] == "opened"
-        assert events == ["table", "handoff", "connect", "stop", "carry", "normal", "retreat 2",
-                          "delivery", "open"]
+                assert result["stage"] != "complete"
+        expected = ["table", "handoff", "connect", "start", "stop", "capture", "verify"]
+        if outcome == "verify_error":
+            assert events == expected + ["stop_control"]
+            assert result["gripper_stopped"] and result["delivery"]["status"] == "skipped"
+            return
+        expected.extend(["carry", "normal"])
+        if outcome != "handoff":
+            expected.extend(["retreat 2", "delivery", "retry"])
+        assert events == expected + ["stop_control"]
+        if outcome == "timeout":
+            assert result["gripper_stop_error"] == "停止未确认" and "gripper_stopped" not in result
+        else:
+            assert result["gripper_stopped"]
+        assert result["delivery"]["status"] == ("arrived" if outcome in ("arrived", "timeout") else "interrupted")
+        assert not (tmp_path / "grasp_pose.json").exists()
 
     asyncio.run(run())
+
+
+def test_cancel_during_connect_waits_for_owner_before_stopping(tmp_path):
+    @asynccontextmanager
+    async def handoff():
+        yield
+
+    async def run():
+        started, resume = asyncio.Event(), asyncio.Event()
+
+        async def connect(action, **payload):
+            assert action == "connect"
+            started.set()
+            await resume.wait()
+            return {"connection_id": "demo"}
+
+        task = task_for(tmp_path, {"active": True, "phase": "ready"})
+        task.config.update(delivery=None, skip_grasp=True, operations_timeout_s=1)
+        task.skip_grasp = True
+        task.check_standby = AsyncMock()
+        task.navigation = SimpleNamespace(handoff=handoff, wait_for_table=AsyncMock(), gripper=AsyncMock())
+        task.command = connect
+        async with task.client:
+            execution = asyncio.create_task(task.execute())
+            await started.wait()
+            execution.cancel()
+            resume.set()
+            with pytest.raises(asyncio.CancelledError):
+                await execution
+        task.navigation.gripper.stop_control.assert_awaited_once_with("demo", 1)
+
+    asyncio.run(run())
+
+
+def test_stop_waits_for_matching_connection():
+    client = GripperClient.__new__(GripperClient)
+    client.message = SimpleNamespace
+    sent = []
+
+    def publish(message):
+        sent.append(message.data)
+        owner = "stale" if len(sent) == 1 else message.data
+        client.receive(SimpleNamespace(data=json.dumps(dict(connection_id=owner, phase="stopped"))))
+
+    client.stop = SimpleNamespace(publish=publish)
+    asyncio.run(client.stop_control("current", 1))
+    assert sent == ["current", "current"]

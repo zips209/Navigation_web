@@ -5,13 +5,13 @@ const demoTask = (() => {
     navigation:'正在前往桌前',handoff:'已到桌前，正在切换部署姿态',connect:'正在连接机器人',
     prompt:'千问正在根据三路画面选择提示词',inference:'正在推理抓取',
     hold:'正在停止并保持夹持',capture:'正在采集两路验收图像',qwen:'千问正在判断抓取结果',
-    record_grasp_pose:'正在保存抓取姿势',carry_preparation:'正在准备搬运',
+    carry_preparation:'正在准备搬运',
     carry_return_to_start:'双臂回到初始姿势',
     carry_retract_hands:'双手向后收回 10 厘米',
     carry_lower_at_sides:'双臂下放到身体两侧',
     carry_level_head:'头部抬起平视',carry_retreat:'正在后退',
     return_to_normal:'正在切回正常步态并交接夹爪',delivery_navigation:'正常步态 · 正在前往搬运终点',
-    open_grippers:'已到达终点，正在打开双夹爪',complete:'演示完成',canceled:'演示已取消'};
+    stop_gripper_control:'正在停止夹爪控制',complete:'演示完成',canceled:'演示已取消'};
   const movements = {starting:'目标已受理',pursuing:'行走中',blocked:'避障等待',navigating:'行走中',
     succeeded:'到达',finished:'完成',running:'执行中',paused:'暂停',failed:'失败',error:'失败',
     canceled:'取消',stopped:'停止',idle:'空闲'};
@@ -32,10 +32,11 @@ const demoTask = (() => {
     if (task.unavailable) return ['演示服务不可用', task.unavailable, 'error'];
     if (!task.active && (!currentId || task.task_id !== currentId)) return null;
     const phase = phases[task.stage] || '正在执行演示';
-    if (task.stage === 'canceled') return [phase];
+    if (task.gripper_stop_error) return ['夹爪停止未确认', task.gripper_stop_error, 'error'];
+    if (task.stage === 'canceled') return [phase, task.gripper_stopped ? '夹爪控制已停止' : ''];
     if (task.error) return ['演示中断', task.error, 'error'];
     if (task.stage === 'inference') return [phase, task.policy_task];
-    if (task.stage === 'complete') return [phase, task.delivery_status === 'opened' ? '已到达搬运终点，双夹爪已打开' : '', 'ready'];
+    if (task.stage === 'complete') return [phase, task.delivery_status === 'arrived' && task.gripper_stopped ? '已到达搬运终点，夹爪控制已停止' : '', 'ready'];
     if (task.stage === 'scanning') {
       return [phase, state.demo_head_phase || (state.demo_extending ? '正在补扫' : '正在采集点云并规划桌前目标')];
     }
