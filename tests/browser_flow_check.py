@@ -175,6 +175,31 @@ with tempfile.TemporaryDirectory() as temp,sync_playwright() as p:
         robot.runtime.update(current_mode='navigation',localized=True);a.refresh()
         page.wait_for_function("() => state.mode==='ready' && !selection")
         assert page.locator('#demo-relocation').is_hidden()
+        # Simulate a head that is still returning to center when the operator
+        # submits the arrow. The late scan response must not clear that result.
+        started, release = threading.Event(), threading.Event()
+        def slow_sweep(allowed, observe, *, finished):
+            started.set()
+            assert release.wait(8) and finished()
+        a.head_scan=SimpleNamespace(sweep=slow_sweep)
+        robot.runtime.update(current_mode='localizing',localized=False,transition_id='another')
+        a.refresh()
+        page.wait_for_function("() => state.runtime.transition_id==='another'")
+        a.receive_gait({'current':{'name':'com.bxi.basic_actions/normal'}})
+        page.evaluate("() => {command('demo_localize_scan',{map_id:state.map,transition_id:'another'});}")
+        try:
+            assert started.wait(2)
+            assert stop_services.is_enabled()
+            page.locator('#demo-mark').click()
+            page.mouse.move(x,y);page.mouse.down();page.mouse.move(x+50,y,steps=5);page.mouse.up()
+            page.locator('#demo-relocate').click()
+            page.wait_for_function("() => !busy && !!localizationFeedback", timeout=3000)
+            assert a.scan_cancel.is_set()
+        finally:
+            release.set()
+        page.wait_for_function("() => !state.operation")
+        assert page.evaluate("() => localizationFeedback?.transitionId==='another'")
+        assert [c for c in robot.calls if c[1].endswith('/initial_pose')][-1][2]['yaw']==0
         assert not errors,errors
         result={'flows':['mapping start/save','map activation','initial pose','demo endpoint from pose and arrow','route save','single navigate/pause/resume/cancel','multi navigate/pause/resume/stop','stop services from topbar','demo localization sweep and manual pose'],'errors':errors,'robot':'isolated mock'}
         (Path(__file__).resolve().parents[1]/'validation'/'browser-flow.json').write_text(json.dumps(result,ensure_ascii=False,indent=2))

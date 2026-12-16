@@ -7,7 +7,7 @@ const context={connected:true,busy:false,libraryView:null,selection:null,selecti
   $:element,isMulti:()=>false,updatingRoute:()=>false,savedRoutes:()=>[],
   state:{armed:true,bridge:true,map:'m',localized_map:'m',mode:'paused',goal:{x:1,y:2},control:{manual:true,stick_active:true}}};
 vm.createContext(context);
-for(const name of ['needsRelocalization','executionBlockReason','renderControls']){
+for(const name of ['scanning','needsRelocalization','executionBlockReason','renderControls']){
   const start=source.indexOf('function '+name+'('),end=source.indexOf('\nfunction ',start+1);
   vm.runInContext(source.slice(start,end),context);
 }

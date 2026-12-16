@@ -128,7 +128,8 @@ class Handler(BaseHTTPRequestHandler):
                     a.library.catalog(a.maps)
                 else:return self.reply(404,{'error':'接口不存在'})
                 return self.reply(200,result)
-            if path in ['/','/index.html','/app.js','/library.js','/style.css','/table-grasp.js','/table-grasp.css']:
+            if path in ('/', '/index.html', '/style.css', '/app.js', '/map-renderer.js',
+                        '/map-input.js', '/demo.js', '/library.js', '/table-grasp.js', '/table-grasp.css'):
                 file=STATIC/('index.html' if path=='/' else path[1:])
                 mime={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8'}
                 return self.reply(200,file.read_bytes(),mime[file.suffix])
@@ -170,6 +171,7 @@ def main():
     try:server.serve_forever()
     finally:
         adapter.stop.set()
+        adapter.scan_cancel.set()
         with adapter._stream_cond:adapter._stream_cond.notify_all()
         adapter.ownership.close();server.server_close()
 

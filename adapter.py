@@ -1,5 +1,6 @@
 """Local UI contract backed by BXI REST commands and navigation telemetry."""
 from collections import deque
+from contextlib import contextmanager
 import copy
 import json
 import math
@@ -12,9 +13,7 @@ import numpy as np
 from bxi_client import NavigationClient, decode_cloud, decode_grid
 from library import Library
 from ground import above_floor, floor_plane
-
-
-INACTIVE_TOUR_STATES = ('', 'idle', 'completed', 'succeeded', 'stopped', 'canceled', 'failed', 'error', 'finished')
+from navigation_commands import COMMANDS, INACTIVE_TOUR_STATES, NAVIGATION, SCANS, save_demo_endpoint
 
 
 class Adapter:
@@ -38,6 +37,8 @@ class Adapter:
         self.demo_plan=None
         self.head_scan=None
         self._swept_transition=None
+        self.scanning = ''
+        self.scan_cancel = threading.Event()
         self.demo_capture=None
         self.demo_planner=None
         self.ownership=None;self.control_state={};self.control_error=''
@@ -393,9 +394,9 @@ class Adapter:
                 p=self.demo_plan
                 table_clearance=imu_edge_distance(p['table']['outline'], np.array([self.pose['x'], self.pose['y']]))
             return copy.deepcopy(dict(mode=mode,bridge=self.bridge,armed=normal,gait=gait,pause_channels=channels,ws_connected=self.ws_connected,
-                services_starting=bool(self.pending) or (r.get('current_mode') != desired
+                services_starting=bool(self.pending or self.scanning) or (r.get('current_mode') != desired
                     and r.get('current_mode') not in ('error', 'localizing', 'navigation')),
-                operation=self.pending,services=[dict(name='lidar_driver',status=0 if healthy else 1),dict(name='bxi_navigation',status=0 if r.get('current_mode','idle')!='idle' else 1)],
+                operation=self.pending or self.scanning,services=[dict(name='lidar_driver',status=0 if healthy else 1),dict(name='bxi_navigation',status=0 if r.get('current_mode','idle')!='idle' else 1)],
                 services_checked=time.time(),maps=self.maps,map=active_map,localized_map=r.get('active_map_id') if self.bridge and r.get('current_mode')=='navigation' and r.get('localized') is True and self.pending!='relocate' else None,
                 pose=self.pose,pose_age=time.monotonic()-self.pose_received if self.pose_received else None,
                 control=self.control_state,control_error=self.control_error,
@@ -490,7 +491,10 @@ class Adapter:
                 raise ValueError('当前无法转头补扫，请标记机器人位置和朝向后重定位。')
             self._swept_transition = transition
         # The localization node already consumes live scans. No initial pose is synthesized.
-        self.head_scan.sweep(allowed, lambda yaw: None, finished=lambda: self.runtime.get('localized'))
+        def finished():
+            return self.scan_cancel.is_set() or self.runtime.get('localized')
+
+        self.head_scan.sweep(allowed, lambda yaw: None, finished=finished)
 
     def plan_demo_table(self):
         from demo_table import DemoPlanner, InsufficientTableScan, approach_goal, match_table, imu_edge_distance
@@ -524,15 +528,17 @@ class Adapter:
             sweep_start_ms=sweep_end_ms=None
             for attempt in range(2):
                 if attempt==0:
-                    self.stop.wait(3.)
+                    self.scan_cancel.wait(3.)
                 elif self.head_scan and can_sweep():
                     sweep_start_ms=int(time.time()*1000)
                     with self.lock:capture['head_phase']='向左扫视'
-                    self.head_scan.sweep(can_sweep, reached)
+                    self.head_scan.sweep(can_sweep, reached, finished=self.scan_cancel.is_set)
                 else:
-                    self.stop.wait(7.)
+                    self.scan_cancel.wait(7.)
 
                 with self.lock:
+                    if self.scan_cancel.is_set():
+                        raise ValueError('桌面扫描已取消。')
                     if self.demo_capture is not capture:
                         raise ValueError('采集期间定位已变化，请重新匹配。')
                     frames = capture['frames'].copy()
@@ -560,9 +566,11 @@ class Adapter:
             goal = approach_goal(table, robot, self.demo_planner.plan, cell)
             position = np.array([goal['x'], goal['y']])
             edge_distance = imu_edge_distance(table['outline'], position)
+            if self.scan_cancel.is_set():
+                raise ValueError('桌面扫描已取消。')
             self.refresh()
             with self.lock:
-                if (self.demo_capture is not capture or self.runtime.get('transition_id') != transition
+                if (self.scan_cancel.is_set() or self.demo_capture is not capture or self.runtime.get('transition_id') != transition
                         or self.runtime.get('active_map_id') != identifier):
                     raise ValueError('定位已变化，请重新生成桌前目标。')
                 self.demo_plan = dict(id=uuid.uuid4().hex, map_id=identifier, table=table, goal=goal,
@@ -598,7 +606,9 @@ class Adapter:
             result=self._post_navigation('/api/v1/nav/goal',self.pose_args(goals[0]));self.kind='single'
         else:
             route,points=self.save_route(map_id,goals,'网页执行路线',self.execution_routes.get(map_id))
-            self.execution_routes[map_id]=route;self.persist()
+            with self.lock:
+                self.execution_routes[map_id] = route
+                self.persist()
             result=self._post_navigation('/api/v1/tour/start',dict(map_id=map_id,route_id=route,waypoint_ids=[p['id'] for p in points],waypoint_headings={p['id']:p['heading'] for p in points},loop=False))
             self.kind='multi'
         with self.lock:
@@ -610,99 +620,60 @@ class Adapter:
         self._release_navigation(token)
         return result
 
-    def command(self,op,args):
-        with self.commands:
-            if op=='save_demo_endpoint':
-                map_id=args['map_id']
-                pose=self.pose_args(args['pose'])
+    @contextmanager
+    def _operation(self, op):
+        """Reserve conflicting operations, without holding a lock during I/O."""
+        scan = op in SCANS
+        interrupt = op in ('pause', 'cancel')
+        with self.lock:
+            owns_pending = not scan and not self.pending
+            if self.pending and not interrupt:
+                raise ValueError('正在处理上一项操作。')
+            if self.scanning:
+                if op in ('stop_services', 'relocate'):
+                    self.scan_cancel.set()
+                elif not interrupt:
+                    raise ValueError('正在扫描，请等待采集结束。')
+            if scan:
+                self.scanning = op
+                self.scan_cancel.clear()
+            elif owns_pending:
+                self.pending = op
+            self.error = ''
+        try:
+            yield
+        finally:
+            with self.lock:
+                if scan:
+                    self.scanning = ''
+                elif owns_pending:
+                    self.pending = ''
+
+    def command(self, op, args):
+        if op == 'save_demo_endpoint':
+            return save_demo_endpoint(self, args)
+        if op not in COMMANDS:
+            raise ValueError('未知操作：' + op)
+        handler, message = COMMANDS[op]
+        try:
+            with self._operation(op):
+                # Only changes to navigation goals serialize with manual takeover.
+                if op in NAVIGATION:
+                    with self.commands:
+                        result = handler(self, args)
+                else:
+                    result = handler(self, args)
+                if op not in SCANS and op != 'start_services':
+                    try:
+                        self.refresh(catalog=op in ('save_mapping', 'save_route', 'library_refresh'))
+                    except Exception:
+                        self.note('命令已受理，等待后台状态恢复。', 'warning')
                 with self.lock:
-                    if not map_id or map_id!=self.runtime.get('active_map_id'):
-                        raise ValueError('当前地图已变化，请重新标记搬运终点。')
-                    self.persist(demo_endpoints={**self.settings.get('demo_endpoints',{}),map_id:pose})
-                    self.note('搬运终点已保存')
-                    return self.snapshot()
-            with self.lock:self.pending=op;self.error='';self.last_result={}
-            try:
-                result={}
-                if op=='start_services':
-                    self.refresh(catalog=True)
-                    self.note('导航接口已连接；新建或加载地图时会自动启动雷达和导航服务。')
-                elif op=='stop_services':
-                    if self.tour.get('state', 'idle') not in INACTIVE_TOUR_STATES:
-                        self._post_navigation('/api/v1/tour/stop',{})
-                    result=self.api('PUT','/api/v1/runtime/mode',{'mode':'idle'})
-                    self.goal=None;self.kind=None
-                elif op=='start_mapping':
-                    result=self.start_mapping()
-                    self.map_cloud_id=None;self.map_preview=None;self.grid=[];self.live=[]
-                elif op=='save_mapping':
-                    name=args.get('name','')
-                    if not isinstance(name,str) or not name.strip():raise ValueError('请先填写地图名称，再结束并保存地图。')
-                    result=self.api('POST','/api/v1/mapping/save',{'name':name.strip()},timeout=300)
-                    self.selected=result.get('map_id',self.selected);self.map_cloud_id=None;self.persist()
-                elif op=='select_map':
-                    identifier=args.get('id','')
-                    if identifier not in [m['id'] for m in self.maps]:raise ValueError('请选择有效地图')
-                    result=self.api('POST',f'/api/v1/maps/{identifier}/activate',{},timeout=90)
-                    self.selected=identifier;self.pose=None;self.goal=None;self.map_cloud_id=None;self.live=[];self.trajectory.clear();self.cloud_version+=1;self.persist()
-                    with self.lock:self._notify_motion()
-                elif op=='relocate':
-                    with self.lock:
-                        self.demo_plan=None
-                        self._visual_after_ms=int(time.time()*1000)
-                        self.pose=None;self.pose_received=0;self.trajectory.clear();self.path=[];self.live=[];self.cloud_version+=1
-                        self._notify_motion()
-                    result=self._post_navigation('/api/v1/nav/initial_pose',self.pose_args(args.get('pose',{})),timeout=90)
-                elif op=='save_route':
-                    identifier=args.get('map_id')
-                    if identifier not in [m['id'] for m in self.maps]:raise ValueError('请选择有效地图')
-                    route,_=self.save_route(identifier,args.get('items',[]),args.get('name',''),args.get('route_id'))
-                    result={'route_id':route}
-                elif op=='demo_localize_scan':
-                    self.sweep_for_localization(args['map_id'], args['transition_id'])
-                elif op=='demo_plan':
-                    self.plan_demo_table()
-                elif op in ('navigate','demo_navigate'):
-                    result=self.start_navigation(op,args)
-                elif op=='clear_estop':
-                    with self.lock:
-                        self.estop_active=False
-                        self._notify_motion()
-                    result={'estop_active':False}
-                elif op in ['pause','resume','cancel']:
-                    with self.lock:
-                        estop_epoch=self._estop_epoch
-                    if op=='resume':
-                        self.require_localized()
-                        token=self._release_token()
-                        self._pause_manual()
-                    multi=self.kind=='multi' or self.tour.get('state','idle') not in INACTIVE_TOUR_STATES
-                    if multi:
-                        action={'pause':'pause','resume':'resume','cancel':'stop'}[op]
-                        result=self._post_navigation('/api/v1/tour/'+action,{})
-                    else:
-                        result=self._post_navigation('/api/v1/nav/'+('cancel' if op=='cancel' else 'pause'),{} if op=='cancel' else {'data':op=='pause'})
-                    if op=='resume':
-                        with self.lock:
-                            preempted=self._estop_epoch!=estop_epoch
-                        if preempted:
-                            self._pause_all_navigation(timeout=5)
-                            raise ValueError('恢复期间触发了急停，已重新请求暂停导航。')
-                        self._release_navigation(token)
-                        with self.lock:
-                            if self._estop_epoch==estop_epoch:self.estop_active=False;self._notify_motion()
-                    if op=='cancel':
-                        self.goal=None
-                        with self.lock:
-                            if self._estop_epoch==estop_epoch:self.estop_active=False;self._notify_motion()
-                elif op=='library_refresh':self.library.catalog(self.maps)
-                else:raise ValueError('未知操作：'+op)
-                with self.lock:self.last_result=result
-                try:self.refresh(catalog=True)
-                except Exception:self.note('命令已受理，等待后台状态恢复。','warning')
-                self.note({'start_mapping':'建图会话已启动','save_mapping':'地图已保存','select_map':'地图加载请求已提交，请标记初始位置','relocate':'初始位置已提交，等待定位反馈','save_route':'路线已保存','navigate':'导航目标已提交','demo_plan':'已生成桌前目标','demo_navigate':'桌前导航目标已提交','pause':'暂停请求已提交','resume':'继续请求已提交','cancel':'结束请求已提交','clear_estop':'急停锁存已解除，可重新开始导航','stop_services':'服务停止请求已提交'}.get(op,'操作完成'))
-            except Exception as exc:
-                self.note(str(exc),'error');raise
-            finally:
-                with self.lock:self.pending=''
-            return self.snapshot()
+                    if op in SCANS and self.scan_cancel.is_set():
+                        raise ValueError('扫描已取消。')
+                    self.last_result = {} if op in SCANS else result or {}
+                    self.note(message)
+        except Exception as exc:
+            self.note(str(exc), 'error')
+            raise
+        return self.snapshot()

@@ -457,3 +457,68 @@ def test_controller_status_is_independent_of_map_and_gateway(adapter):
     assert adapter.snapshot()['armed']
     adapter.gait_received-=3
     assert adapter.snapshot()['gait'] is None and not adapter.snapshot()['armed']
+
+
+def test_mapping_save_does_not_delay_manual_pause_or_cancel(adapter):
+    from concurrent.futures import ThreadPoolExecutor
+
+    saving, release = threading.Event(), threading.Event()
+    request = adapter.client.request
+
+    def delayed_save(method, path, body=None, timeout=10):
+        if path.endswith('/mapping/save'):
+            saving.set()
+            assert release.wait(5)
+        return request(method, path, body, timeout)
+
+    adapter.client.request = delayed_save
+    adapter.control_state = {'manual': True}
+    adapter.goal = {'x': 1, 'y': 1}
+    with ThreadPoolExecutor(2) as pool:
+        save = pool.submit(adapter.command, 'save_mapping', {'name': 'demo'})
+        try:
+            assert saving.wait(2)
+            assert not adapter.commands.locked()
+            with adapter.commands:
+                adapter._pause_manual()
+            assert adapter._manual_pause_done
+            assert pool.submit(adapter.command, 'cancel', {}).result(2)['operation'] == 'save_mapping'
+            assert not save.done()
+        finally:
+            release.set()
+        assert save.result(2)['operation'] == ''
+
+
+@pytest.mark.parametrize('op', ['stop_services', 'relocate'])
+def test_scan_can_be_interrupted_without_waiting_for_recenter(adapter, op):
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    started, release = threading.Event(), threading.Event()
+
+    def scan(allowed, observe, *, finished):
+        assert allowed() and not finished()
+        started.set()
+        assert release.wait(5)
+        assert finished()
+
+    adapter.head_scan = SimpleNamespace(sweep=scan)
+    adapter.client.runtime.update(current_mode='localizing', localized=False)
+    adapter.ws_connected = True
+    adapter.receive_gait({'current': {'name': 'com.bxi.basic_actions/normal'}})
+    with ThreadPoolExecutor(2) as pool:
+        sweep = pool.submit(adapter.command, 'demo_localize_scan', {'map_id': 'm', 'transition_id': 'v1'})
+        try:
+            assert started.wait(2)
+            assert adapter.snapshot()['operation'] == 'demo_localize_scan'
+            with pytest.raises(ValueError, match='正在扫描'):
+                adapter.command('demo_plan', {})
+            result = pool.submit(adapter.command, op, {'pose': {'x': 1, 'y': 2}}).result(2)
+            assert result['last_result']['accepted'] and not sweep.done()
+            assert adapter.scan_cancel.is_set()
+        finally:
+            release.set()
+        with pytest.raises(ValueError, match='扫描已取消'):
+            sweep.result(2)
+    assert adapter.snapshot()['operation'] == ''
+    assert adapter.last_result == {'accepted': True}

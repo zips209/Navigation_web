@@ -94,7 +94,7 @@ def test_rescan_updates_preview_and_dispatch_uses_it_without_scanning(tmp_path, 
         x = float(frames[0][0, 0])
         return dict(x=x, y=0, outline=[[x-.4,-.3],[x+.4,-.3],[x+.4,.3],[x-.4,.3]])
 
-    monkeypatch.setattr(adapter.stop, 'wait', collect)
+    monkeypatch.setattr(adapter.scan_cancel, 'wait', collect)
     monkeypatch.setattr(demo_table, 'match_table', recognize)
     preview = adapter.command('demo_plan', {})['demo_plan']
     revised = adapter.command('demo_plan', {})['demo_plan']
@@ -127,7 +127,7 @@ def test_extra_scans_only_after_insufficient_geometry(tmp_path, monkeypatch):
         if len(frames) == 1:
             raise demo_table.InsufficientTableScan('稀疏')
         return dict(x=1., y=0., outline=[[.6,-.3],[1.4,-.3],[1.4,.3],[.6,.3]])
-    monkeypatch.setattr(adapter.stop, 'wait', collect)
+    monkeypatch.setattr(adapter.scan_cancel, 'wait', collect)
     monkeypatch.setattr(demo_table, 'match_table', recognize)
     p = adapter.command('demo_plan', {})['demo_plan']
     assert waits == [3., 7.]
@@ -240,7 +240,7 @@ def test_table_match_receives_clouds_between_head_turnarounds(tmp_path, monkeypa
         adapter.receive(dict(type='nav.cloud', payload=dict(
             xyz_b64=base64.b64encode(gzip.compress(point.tobytes())).decode(),
             frame_id='map', stamp_ms=int(clock[0]*1000))))
-    def sweep(allowed, reached):
+    def sweep(allowed, reached, *, finished):
         assert allowed()
         for target in (1., -1., 0.):
             frame_after(2.)
@@ -253,7 +253,34 @@ def test_table_match_receives_clouds_between_head_turnarounds(tmp_path, monkeypa
             raise demo_table.InsufficientTableScan('稀疏')
         return dict(x=1., y=0., outline=[[.6,-.3],[1.4,-.3],[1.4,.3],[.6,.3]])
     adapter.head_scan = SimpleNamespace(sweep=sweep)
-    monkeypatch.setattr(adapter.stop, 'wait', frame_after)
+    monkeypatch.setattr(adapter.scan_cancel, 'wait', frame_after)
     monkeypatch.setattr(demo_table, 'match_table', recognize)
     adapter.command('demo_plan', {})
     assert calls == [1, 4]
+
+
+def test_stop_services_interrupts_table_capture(tmp_path, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from adapter import Adapter
+    from test_adapter import Robot
+
+    adapter = Adapter(Robot(), tmp_path)
+    adapter.refresh()
+    adapter.pose = dict(x=0, y=0, yaw=0)
+    capturing = threading.Event()
+    wait = adapter.scan_cancel.wait
+
+    def collect(seconds):
+        capturing.set()
+        return wait(seconds)
+
+    monkeypatch.setattr(adapter.scan_cancel, 'wait', collect)
+    with ThreadPoolExecutor(2) as pool:
+        plan = pool.submit(adapter.command, 'demo_plan', {})
+        assert capturing.wait(2)
+        pool.submit(adapter.command, 'stop_services', {}).result(2)
+        with pytest.raises(ValueError, match='扫描已取消'):
+            plan.result(2)
+    assert adapter.demo_plan is None and adapter.demo_capture is None
+    assert adapter.snapshot()['operation'] == ''
