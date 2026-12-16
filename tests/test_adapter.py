@@ -60,6 +60,29 @@ class Robot:
 def adapter(tmp_path):
     a=Adapter(Robot(),tmp_path/'data',tmp_path/'maps');a.refresh();return a
 
+def test_demo_endpoint_without_routes(adapter, tmp_path, monkeypatch):
+    from plugins.bxi_table_grasp.workbench import WorkbenchGrasp
+
+    config=tmp_path/'grasp.json'
+    config.write_text('{"delivery": true}')
+    grasp=WorkbenchGrasp(adapter, config)
+    adapter.demo_plan={'id':'plan','map_id':'m'}
+    adapter.client.calls.clear()
+    with pytest.raises(ValueError, match='搬运终点'):
+        grasp.start({'plan_id':'plan'},skip_grasp=True)
+
+    pose={'x':1.1,'y':-.7,'yaw':2.4}
+    saved=adapter.command('save_demo_endpoint',{'map_id':'m','pose':pose})
+    assert saved['demo_endpoint']==pose
+    assert adapter.demo_endpoint('other') is None
+    assert Adapter(adapter.client,adapter.data_root).demo_endpoint('m')==pose
+    captured={}
+    monkeypatch.setattr(grasp,'run',lambda job,cfg,plan: captured.update(cfg))
+    monkeypatch.setattr(threading.Thread,'start',threading.Thread.run)
+    grasp.start({'plan_id':'plan'},skip_grasp=True)
+    assert captured['delivery']=={'map_id':'m','goal':pose}
+    assert adapter.client.calls==[]
+
 def test_multi_route_preserves_default_and_headings(adapter):
     goals=[{'x':1,'y':2,'yaw':1.5},{'x':3,'y':4,'yaw':-.7}]
     s=adapter.command('navigate',{'map_id':'m','goals':goals})

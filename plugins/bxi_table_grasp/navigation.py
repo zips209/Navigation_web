@@ -126,28 +126,6 @@ class BxiNavigation:
             except asyncio.TimeoutError:
                 raise TimeoutError("等待目标桌子到达超时") from None
 
-    async def resolve_delivery(self, names):
-        map_id, route_id, waypoint = await self.resolve_delivery_waypoint(names)
-        return {"map_id": map_id, "route_id": route_id, "waypoint_ids": [waypoint["id"]], "loop": False}
-
-    async def resolve_delivery_waypoint(self, names):
-        def unique(items, name, kind):
-            candidates = [item for item in items if item.get("name", item.get("id")) == name]
-            if len(candidates) != 1:
-                raise RuntimeError(f"BXI {kind} {name} 的匹配数为 {len(candidates)}")
-            return candidates[0]["id"]
-
-        listing = await self.get("/api/v1/maps")
-        map_id = unique(listing["maps"] if isinstance(listing, dict) else listing, names["map_name"], "地图")
-        prefix = f"/api/v1/maps/{quote(map_id, safe='')}/routes"
-        routes = await self.get(prefix)
-        route_id = unique(routes["routes"], names["route_name"], "路线")
-        route = await self.get(f"{prefix}/{quote(route_id, safe='')}")
-        if len(route["waypoints"]) != 1:
-            raise RuntimeError(f"BXI 搬运路线 {names['route_name']} 需要只有一个目标点")
-        await self.require_localized(map_id)
-        return map_id, route_id, route["waypoints"][0]
-
     def delivery_retryable(self, status, target):
         return (self.matches(status, 1, target) and status.get("state") == "error"
                 and status.get("current_idx") == 0

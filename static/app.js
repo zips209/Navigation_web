@@ -4,6 +4,7 @@ let state = null, token = '', busy = false, connected = false, cloud = {map:[],l
 let waypoints = [], selection = null, picking = null, view3d = false, follow = false;
 let libraryView = null, libraryCloud = null, selectionKind = null;
 let demoView = false;
+let demoEndDraft = null;
 let localizationFeedback = null;
 let routeMap = null, loadedRouteId = null;
 const camera = {x:0,y:0,z:0,scale:28,angle:-.65,tilt:.72};
@@ -56,7 +57,7 @@ async function command(op, args={}){
   if(busy)return false;busy=true;renderControls();
   renderHeader();
   if(op==='stop_services')notice('正在关闭服务…');
-  try {if(!token)token=(await request('/api/session')).token;state=await request('/api/command',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':token},body:JSON.stringify({op,...args})});notice(({stop_services:'停止请求已提交，请等待后台状态更新。',relocate:'正在重定位，请等待反馈。',navigate:'目标已提交，请等待导航反馈。',demo_plan:'已匹配小桌，已显示桌前目标。',demo_navigate:'已确认桌前目标，到达后自动抓取。',pause:'暂停请求已提交。',resume:'恢复导航请求已提交。',cancel:'结束请求已提交。',start_mapping:'建图请求已提交。',save_mapping:'地图已保存。',save_route:'路线已保存。',clear_estop:'急停锁存已解除，可重新开始导航。'})[op]||'操作完成。');if(op==='relocate')localizationFeedback={mapId:state.map,transitionId:state.runtime?.transition_id};render();return true;}
+  try {if(!token)token=(await request('/api/session')).token;state=await request('/api/command',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':token},body:JSON.stringify({op,...args})});notice(({stop_services:'停止请求已提交，请等待后台状态更新。',relocate:'正在重定位，请等待反馈。',navigate:'目标已提交，请等待导航反馈。',demo_plan:'已匹配小桌，已显示桌前目标。',demo_navigate:'已确认桌前目标，到达后切换姿态，跳过抓取并继续搬运流程。',pause:'暂停请求已提交。',resume:'恢复导航请求已提交。',cancel:'结束请求已提交。',start_mapping:'建图请求已提交。',save_mapping:'地图已保存。',save_route:'路线已保存。',clear_estop:'急停锁存已解除，可重新开始导航。'})[op]||'操作完成。');if(op==='relocate')localizationFeedback={mapId:state.map,transitionId:state.runtime?.transition_id};render();return true;}
   catch(e){notice(e.message,true);return false;}
   finally{busy=false;renderControls();renderHeader();}
 }
@@ -75,7 +76,11 @@ async function triggerEstop(){
   }
 }
 function inputPose(){if(!selection)throw Error('请先在地图上拖出箭头');return {...selection};}
-function fillPose(p){selection=p;selectionKind=picking==='location'?'location':'goal';renderControls();draw();}
+function fillPose(p){
+  if(picking==='demo-end')demoEndDraft=p;
+  else {selection=p;selectionKind=p?(picking==='location'?'location':'goal'):null;}
+  renderControls();draw();
+}
 function isMulti(){return $('navigation-type').value==='multi';}
 function savedRoutes(){return state?.maps?.find(m=>m.id===state.map)?.routes||[];}
 function nextRouteName(){const names=new Set(savedRoutes().map(r=>r.name));let n=1;while(names.has('路线'+n))n++;return '路线'+n;}
@@ -86,7 +91,7 @@ function newRoute(){
   routeRender();setDimension();renderControls();
 }
 function renderSavedRoutes(){
-  if(routeMap!==state.map){routeMap=state.map;newRoute();}
+  if(routeMap!==state.map){routeMap=state.map;demoEndDraft=null;newRoute();}
   const routes=savedRoutes(), signature=JSON.stringify([state.map,routes.map(r=>[r.id,r.name,r.items.length])]);
   if($('saved-routes').dataset.signature!==signature){
     const old=$('saved-routes').value, placeholder=document.createElement('option');
@@ -621,14 +626,14 @@ function drawRouteDistances(project,pts){
     drawPill(mx-20,my-10,`${dist.toFixed(1)}m`,'rgba(126,167,255,0.45)','#c9ddff','rgba(10,18,30,0.82)');
   }
 }
-function drawDragHud(project){
-  if(!drag||drag.action!=='mark'||!selection)return;
-  const [x,y]=project([selection.x,selection.y,0]);
+function drawDragHud(project,pose){
+  if(!drag||drag.action!=='mark'||!pose)return;
+  const [x,y]=project([pose.x,pose.y,0]);
   if(!Number.isFinite(x)||!Number.isFinite(y))return;
-  const deg=((selection.yaw*180/Math.PI)+360)%360;
+  const deg=((pose.yaw*180/Math.PI)+360)%360;
   let text=`${deg.toFixed(0)}°`;
   if(state?.pose){
-    const d=Math.hypot(selection.x-state.pose.x,selection.y-state.pose.y);
+    const d=Math.hypot(pose.x-state.pose.x,pose.y-state.pose.y);
     text+=` · ${d.toFixed(2)} m`;
   }
   ctx.save();
@@ -699,7 +704,8 @@ function draw(){
       statusGeometry=JSON.stringify([state?.trajectory,state?.planned_path,state?.pose,state?.goal,
         state?.bridge,state?.mode,!!state?.localized_map,state?.task?.arrived]);
     }
-    const edits=preview?'':JSON.stringify([multi,multi?waypoints:null,selection,selectionKind,drag?.action==='mark']);
+    const edits=preview?'':JSON.stringify([multi,multi?waypoints:null,selection,selectionKind,drag?.action==='mark',
+      demoView && demoEndpoint(),!!demoEndDraft]);
     const vizKey=JSON.stringify([viz.heightColor,viz.showMap,viz.showLive,viz.liveBoost,viz.showGrid,viz.showTrajectory,viz.showFootprint,viz.pointSize,hoverWorld?.x,hoverWorld?.y,poseDisplay?.x,poseDisplay?.y,poseDisplay?.yaw]);
     const scene=[w,h,ratio,view3d,camera.x,camera.y,camera.z,camera.scale,camera.angle,camera.tilt,
       demoView,state?.demo_plan?.id,preview,mapPoints,livePoints,preview?'':statusGeometry,edits,vizKey,inspectedPoint];
@@ -777,7 +783,15 @@ function drawFrame(w,h,ratio,preview,mapPoints,livePoints,multi){
     }
   }
   if(!demoView&&selection)arrow(project,selection,selectionKind==='location'?'#c49bff':'#f7d070',selectionKind==='location'?'初始位姿':'目标位姿');
-  drawDragHud(project);
+  if(demoView){
+    const end=demoEndpoint();
+    if(end){
+      arrow(project,end,'#38bdf8','',{length:38});
+      const [x,y]=project([end.x,end.y,0]);
+      if(drag?.action!=='mark')drawPill(x+10,y-28,demoEndDraft?'终点预览':'搬运终点','#38bdf8');
+    }
+  }
+  drawDragHud(project,demoView?demoEndDraft:selection);
   drawInspectedPoint(project);
   drawScaleAndGizmo(w,h);
 }
@@ -797,7 +811,18 @@ function fit(){
   camera.y=(ymin+ymax)/2;
   follow=false;draw();
 }
-function pick(kind){if(kind==='location'&&!state?.map)throw Error('请先选择导航地图');view3d=false;picking=kind;selection=null;selectionKind=null;follow=false;setDimension();renderControls();notice(kind==='location'?'按下确定机器人位置，拖出朝向箭头，松开后点击“重定位”。':kind==='route'?'连续拖出路线点：每松开一次加入一个点；完成后点击“结束标记”。':'拖出单点目标箭头；定位有效后可开始执行。');$('viewport').scrollIntoView({behavior:'smooth',block:'center'});}
+function pick(kind){
+  if(kind==='location'&&!state?.map)throw Error('请先选择导航地图');
+  view3d=false;picking=kind;follow=false;$('follow').classList.remove('selected');
+  fillPose(null);setDimension();
+  notice({
+    location:'按下确定机器人位置，拖出朝向箭头，松开后点击“重定位”。',
+    route:'连续拖出路线点：每松开一次加入一个点；完成后点击“结束标记”。',
+    goal:'拖出单点目标箭头；定位有效后可开始执行。',
+    'demo-end':'在终点位置按下，拖出机器人到达时的朝向。'
+  }[kind]);
+  $('viewport').scrollIntoView({behavior:'smooth',block:'center'});
+}
 function stopPicking(){picking=null;setDimension();renderControls();}
 function addWaypoint(p){waypoints.push({...p,name:'目标 '+(waypoints.length+1)});routeRender();renderControls();}
 function setDimension(){
@@ -817,7 +842,7 @@ function dragStart(e){
   if(!action)return;
   const at=eventPoint(e);
   if(e.pointerId!==undefined)canvas.setPointerCapture(e.pointerId);
-  if(action==='mark'){selection=null;selectionKind=null;renderControls();}
+  if(action==='mark')fillPose(null);
   drag={action,button:e.button,source:e.type,pointerId:e.pointerId,x:at.x,y:at.y,origin:{...camera},moved:false,started3d:view3d,
     angle:view3d?camera.angle:0,tilt:view3d?camera.tilt:0,p:unproject(at.x,at.y)};
   if(action==='orbit' && e.button===1){
@@ -882,8 +907,17 @@ function dragEnd(e){if(!drag||drag.pointerId!==e.pointerId)return;const at=event
    if(drag.button===2){if(picking)stopPicking();else openMapMenu(at);}
  }
  if(drag.action==='mark'&&picking&&!view3d){const dx=at.x-drag.x,dy=at.y-drag.y;
-  if(Math.hypot(dx,dy)<6){selection=null;selectionKind=null;notice('请拖出至少6像素的箭头，以确定朝向。',true);}
-  else {fillPose({...drag.p,yaw:Math.atan2(-dy,dx)});if(picking==='route'){try{addWaypoint(selection);notice(`路线已有 ${waypoints.length} 个点，可继续画下一个。`);}catch(error){notice(error.message,true);stopPicking();}}else{stopPicking();notice('箭头已选定；尚未发送机器人指令。请点击重定位或开始执行。');}}
+  if(Math.hypot(dx,dy)<6){fillPose(null);notice('请拖出至少6像素的箭头，以确定朝向。',true);}
+  else {
+    fillPose({...drag.p,yaw:Math.atan2(-dy,dx)});
+    if(picking==='route'){
+      try{addWaypoint(selection);notice(`路线已有 ${waypoints.length} 个点，可继续画下一个。`);}
+      catch(error){notice(error.message,true);stopPicking();}
+    }else{
+      notice(picking==='demo-end'?'已标记搬运终点，请核对位置和朝向后保存。':'箭头已选定；尚未发送机器人指令。请点击重定位或开始执行。');
+      stopPicking();
+    }
+  }
  }drag=null;renderControls();draw();
 }
 canvas.addEventListener('pointerdown',dragStart);canvas.addEventListener('pointermove',dragMove);canvas.addEventListener('pointerup',dragEnd);
@@ -893,7 +927,7 @@ window.addEventListener('mousemove',e=>{if(drag?.source==='mousedown')dragMove(e
 window.addEventListener('mouseup',e=>{if(drag?.source==='mousedown')dragEnd(e);});
 const mapMenu=$('map-menu');
 function endMarking(){
-  if(drag?.action==='mark'){selection=null;selectionKind=null;}
+  if(drag?.action==='mark')fillPose(null);
   drag=null;
   stopPicking();
 }
@@ -925,7 +959,7 @@ mapMenu.addEventListener('focusout',e=>{if(!mapMenu.contains(e.relatedTarget))ma
 canvas.addEventListener('auxclick',e=>e.preventDefault());
 canvas.addEventListener('pointercancel',e=>{
   if(!drag||drag.pointerId!==e.pointerId)return;
-  if(drag.action==='mark'){selection=null;selectionKind=null;}
+  if(drag.action==='mark')fillPose(null);
   drag=null;renderControls();draw();
 });
 canvas.addEventListener('pointerleave',()=>{if(hoverWorld){hoverWorld=null;draw();}});
@@ -991,6 +1025,10 @@ if(toggleDrawerBtn){
 const navLiveTab=$('nav-live-tab'),navLibraryTab=$('nav-library-tab');
 function setActiveView(view){
   const inLibrary=view==='library';
+  if(demoView && view!=='demo'){
+    if(picking==='demo-end')endMarking();
+    demoEndDraft=null;
+  }
   demoView=view==='demo';
   if(demoView){
     previewGeneration++;
@@ -1017,6 +1055,38 @@ function demoMap(){
   const matches=state?.maps?.filter(map=>map.name==='demo')||[];
   return matches.length===1?matches[0]:null;
 }
+function demoEndpoint(){
+  return demoEndDraft || state?.demo_endpoint;
+}
+function renderDemoEndpoint(loaded,editable){
+  const end=demoEndpoint(), drawing=picking==='demo-end';
+  $('demo-end-state').textContent=demoEndDraft?'尚未保存':loaded && end?'已保存':'';
+  $('demo-end-pose').textContent=!loaded?'请先加载 demo 地图。':
+    drawing?'按下确定终点，拖动箭头设置到达朝向。':
+    end?`X ${end.x.toFixed(2)} m · Y ${end.y.toFixed(2)} m · 朝向 ${(end.yaw*180/Math.PI).toFixed(1)}°`:
+    '请选择一种方式标记终点和朝向。';
+  $('demo-end-current').disabled=!editable || !state.localized_map || !state.ws_connected || !state.pose;
+  $('demo-end-draw').disabled=!editable;
+  $('demo-end-draw').classList.toggle('selected',drawing);
+  $('demo-end-actions').hidden=!demoEndDraft && !drawing;
+  $('demo-end-save').disabled=!editable || !demoEndDraft || drawing;
+  $('demo-end-cancel').disabled=busy;
+}
+on('demo-end-current',()=>{
+  demoEndDraft={...state.pose};
+  stopPicking();
+  notice('已记录机器人此刻的位置和朝向，请核对后保存。');
+});
+on('demo-end-draw',()=>pick('demo-end'));
+on('demo-end-cancel',()=>{
+  demoEndDraft=null;endMarking();notice('已取消终点标记。');
+});
+on('demo-end-save',async()=>{
+  if(await command('save_demo_endpoint',{map_id:state.map,pose:demoEndDraft})){
+    demoEndDraft=null;renderControls();draw();
+    notice('搬运终点已保存。');
+  }
+});
 function renderDemoControls(){
   if(!demoView)return;
   const map=demoMap(), runtime=state?.runtime;
@@ -1026,6 +1096,7 @@ function renderDemoControls(){
   const available=connected && state?.bridge && !busy && !state.services_starting && !active;
   const ready=available && localized && state.mode==='ready';
   const plan=localized?state.demo_plan:null;
+  renderDemoEndpoint(loaded,loaded && available && $('table-grasp-panel').dataset.active!=='true');
   $('demo-load').disabled=!available || !map?.available || (loaded && state.mode!=='error');
   $('demo-plan').disabled=!ready || !state?.pose;
   $('demo-go').disabled=!ready || !plan || state.estop_active || !!state.control?.stick_active ||

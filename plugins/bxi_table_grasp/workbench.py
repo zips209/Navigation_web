@@ -15,6 +15,7 @@ from uuid import uuid4
 
 import httpx
 
+from .gripper import GripperClient
 from .navigation import BxiNavigation
 from .retreat import REVERSE_COMMAND, reverse_monitor, reverse_steps
 from .task import GraspTask
@@ -32,11 +33,23 @@ class SingleGoalFailed(RuntimeError):
 
 
 class WorkbenchNavigation(BxiNavigation):
-    def __init__(self, client, adapter, config, plan_id):
+    def __init__(self, client, adapter, config, plan_id, gripper):
         local = adapter.client
         super().__init__(client, {**config, "user_id": local.user_id, "sn": local.sn}, local.host, local._key)
         self.adapter = adapter
         self.plan_id = plan_id
+        self.gripper = gripper
+        self.delivery_session = None
+
+    def check_movement(self):
+        if self.delivery_session:
+            self.gripper.require_holding(self.delivery_session)
+        elif not self.gripper.normal():
+            raise RuntimeError("桌前导航需要处于正常步态")
+
+    async def return_to_normal(self, session):
+        await self.gripper.hold_for_normal(session, self.config["deployment_timeout_s"])
+        self.delivery_session = session
 
     async def wait_for_table(self):
         await self.wait_for_single_goal(
@@ -48,6 +61,7 @@ class WorkbenchNavigation(BxiNavigation):
             epoch = adapter._estop_epoch
             stamp_before = max(adapter.nav.get("stamp_ms") or 0, time.time_ns() // 1_000_000)
             adapter.nav_updates.clear()
+        self.check_movement()
         submitted = asyncio.create_task(asyncio.to_thread(submit))
         try:
             await asyncio.shield(submitted)
@@ -55,6 +69,7 @@ class WorkbenchNavigation(BxiNavigation):
                 deadline = time.monotonic() + self.config["arrival_timeout_s"]
             accepted = False
             while time.monotonic() < deadline:
+                self.check_movement()
                 with adapter.lock:
                     if (adapter.estop_active or adapter._estop_epoch != epoch
                             or adapter.control_state.get("manual")
@@ -88,12 +103,6 @@ class WorkbenchNavigation(BxiNavigation):
             except Exception as exc:
                 adapter.note(f"结束{label}请求异常：{exc}", "warning")
             raise
-
-    async def resolve_delivery(self, names):
-        map_id, route_id, waypoint = await self.resolve_delivery_waypoint(names)
-        goal = self.adapter.pose_args({"x": waypoint["x"], "y": waypoint["y"],
-                                       "yaw": waypoint.get("heading", 0)})
-        return {"map_id": map_id, "route_id": route_id, "goal": goal}
 
     def start_delivery_goal(self, target):
         adapter = self.adapter
@@ -131,6 +140,7 @@ class WorkbenchNavigation(BxiNavigation):
             epoch = adapter._estop_epoch
 
         def check_control():
+            self.check_movement()
             with adapter.lock:
                 if (adapter.estop_active or adapter._estop_epoch != epoch
                         or adapter.control_state.get("manual") or adapter.control_state.get("stick_active")
@@ -189,6 +199,7 @@ class WorkbenchGrasp:
             from rclpy.qos import QoSProfile
             from std_msgs.msg import String
 
+            self.gripper = GripperClient(adapter)
             self.deployment_subscription = adapter.ownership.node.create_subscription(
                 String, "/model_deployment/control", self.receive_deployment, QoSProfile(depth=1))
 
@@ -230,12 +241,13 @@ class WorkbenchGrasp:
             result["robot"] = {}
         return result
 
-    def start(self, body):
+    def start(self, body, *, skip_grasp=False):
         plan_id = body.get("plan_id")
         blocker = self.configuration_error()
         if blocker:
             raise ValueError(blocker)
         config = json.loads(self.config_path.read_text())
+        config["skip_grasp"] = skip_grasp
         if preparation := config.get("carry_preparation"):
             steps = preparation.get("retreat_steps")
             if type(steps) is not int or steps <= 0:
@@ -247,6 +259,11 @@ class WorkbenchGrasp:
             plan = self.adapter.demo_plan
             if not plan or not plan_id or plan["id"] != plan_id:
                 raise ValueError("请先扫描并预览当前桌前目标")
+            if config.get("delivery"):
+                goal = self.adapter.demo_endpoint(plan["map_id"])
+                if goal is None:
+                    raise ValueError("请先在当前地图上设置并保存搬运终点")
+                config["delivery"] = {"map_id": plan["map_id"], "goal": goal}
             if self.adapter.estop_active or self.adapter._has_task() or self.adapter.control_state.get("stick_active"):
                 raise ValueError("请先结束当前任务或解除接管")
         with self.lock:
@@ -323,7 +340,7 @@ class WorkbenchGrasp:
             return response.raise_for_status().json()
 
         async with httpx.AsyncClient(timeout=5, trust_env=False) as client:
-            navigation = WorkbenchNavigation(client, self.adapter, config["bxi"], plan_id)
+            navigation = WorkbenchNavigation(client, self.adapter, config["bxi"], plan_id, self.gripper)
             task = GraspTask(client, navigation, config, key, result, directory, capture=capture_on_robot, verifier=verifier)
             execution = asyncio.create_task(task.execute())
             try:

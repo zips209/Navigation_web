@@ -12,7 +12,7 @@ import httpx
 
 
 DECISIONS = ("success", "failed", "uncertain")
-CARRY_STAGES = {"carry_return_to_start", "carry_lower_at_sides", "carry_level_head"}
+CARRY_STAGES = {"carry_return_to_start", "carry_retract_hands", "carry_lower_at_sides", "carry_level_head"}
 SCHEMA = {
     "type": "object",
     "properties": {"decision": {"enum": list(DECISIONS)}, "reason": {"type": "string"}},
@@ -97,6 +97,7 @@ class GraspTask:
         self.verifier = verifier
         self.robot_status = {}
         self.model_id = config["model_id"]
+        self.skip_grasp = config.get("skip_grasp", False)
 
     async def status(self):
         response = await self.client.get(self.api + "status", headers=self.headers)
@@ -136,15 +137,19 @@ class GraspTask:
             self.model_id = selected["model_id"]
             self.result["model_source"] = selected["model_source"]
         self.result["model_id"] = self.model_id
-        state = await self.status()
-        if state["shadow"] or state["connection"] != "disconnected" or state["running"]:
-            raise RuntimeError("桌面抓取插件服务需处于未连接的真机待机状态")
+        state = await self.check_standby()
         if state["loaded_model_id"] and state["loaded_model_id"] != self.model_id:
             state = await self.command("unload")
         if state["loaded_model_id"] != self.model_id:
             state = await self.command("load", model_id=self.model_id)
         if not state["model_ready"] or state["loaded_model_id"] != self.model_id:
             raise RuntimeError("指定抓取模型未就绪")
+
+    async def check_standby(self):
+        state = await self.status()
+        if state["shadow"] or state["connection"] != "disconnected" or state["running"]:
+            raise RuntimeError("桌面抓取插件服务需处于未连接的真机待机状态")
+        return state
 
     async def wait_for_bootstrap(self):
         url = f"http://{self.config['robot_ip']}:{self.config['bootstrap_port']}/info"
@@ -162,7 +167,7 @@ class GraspTask:
             if (state.get("active") is True and self.config.get("delivery")
                     and state.get("table_grasp_carry") is not True):
                 raise RuntimeError("当前机器人部署接口未提供搬运模式")
-            if (state.get("active") is True and self.config.get("carry_preparation")
+            if (state.get("active") is True and self.config.get("delivery")
                     and state.get("table_grasp_carry_sequence") is not True):
                 raise RuntimeError("当前搬运 Mod 缺少回初始姿态、下放和平视的顺序动作")
             return state.get("active") is True and state.get("phase") == "ready"
@@ -171,13 +176,17 @@ class GraspTask:
         self.state_names = info_state["profile_spec"]["state_names"]
 
     async def execute(self):
-        destination = None
-        if self.config.get("delivery"):
-            self.result["stage"] = "delivery_route"
-            destination = await self.navigation.resolve_delivery(self.config["delivery"])
+        destination = self.config.get("delivery")
+        if destination:
+            self.result["stage"] = "delivery_endpoint"
+            await self.navigation.require_localized(destination["map_id"])
             self.result["delivery"] = {**destination, "status": "pending"}
-        self.result["stage"] = "preload"
-        await self.prepare_model()
+        if self.skip_grasp:
+            self.result.update(stage="standby", decision="skipped")
+            await self.check_standby()
+        else:
+            self.result["stage"] = "preload"
+            await self.prepare_model()
         self.result["stage"] = "navigation"
         await self.navigation.wait_for_table()
         self.result["stage"] = "handoff"
@@ -192,7 +201,12 @@ class GraspTask:
             self.result.update(connection_id=connection, start_session_id=session)
             if connected["robot"].get("phase") != "ready" or not session:
                 raise RuntimeError("连接后的机器人状态未就绪")
-        hold_identity = await self.grasp_until_verified(connected)
+        if self.skip_grasp:
+            # Carry requires a new holding session even when no policy was started.
+            self.result["stage"] = "hold_pose"
+            hold_identity = self.confirm_hold(identity(connected), await self.command("stop"))
+        else:
+            hold_identity = await self.grasp_until_verified(connected)
         if hold_identity is None:
             if destination:
                 self.result["delivery"]["status"] = "skipped"
@@ -200,6 +214,14 @@ class GraspTask:
         if destination:
             await self.deliver(destination, hold_identity)
         self.result["stage"] = "complete"
+
+    def confirm_hold(self, owned, held):
+        hold_identity = identity(held)
+        if (hold_identity[0] != owned[0] or hold_identity[2] != owned[2] + 1
+                or held["robot"].get("phase") != "holding" or not hold_identity[1]):
+            raise RuntimeError("STOP 后未确认本轮保持会话")
+        self.result["hold_session_id"] = hold_identity[1]
+        return hold_identity
 
     async def grasp_until_verified(self, current):
         attempt = 0
@@ -209,11 +231,7 @@ class GraspTask:
             self.result.update(stage="inference", attempt=attempt)
             owned = identity(current)
             held = await self.grasp_once(owned, current["accepted_action_count"])
-            hold_identity = identity(held)
-            if (hold_identity[0] != owned[0] or hold_identity[2] != owned[2] + 1
-                    or held["robot"].get("phase") != "holding" or not hold_identity[1]):
-                raise RuntimeError("STOP 后未确认本轮保持会话")
-            self.result["hold_session_id"] = hold_identity[1]
+            hold_identity = self.confirm_hold(owned, held)
             current = await self.verify(hold_identity)
             if current is None:
                 return None
@@ -253,101 +271,55 @@ class GraspTask:
 
     async def deliver(self, destination, owned):
         delivery = self.result["delivery"]
-        self.result["stage"] = "carry"
-        current = await self.status()
-        if identity(current) != owned or current["robot"].get("phase") != "holding":
-            raise RuntimeError("开始搬运前保持会话已变更")
-        preparation = self.config.get("carry_preparation")
-        try:
-            if preparation:
-                await self.record_grasp_pose(owned)
-                self.result["stage"] = "carry_preparation"
-                delivery["status"] = "preparing"
-                async with self.navigation.retreat_action(destination["map_id"]) as retreat:
-                    await self.command("carry", record_as="carry_lower", session_id=owned[1], lower_arms=True)
-                    delivery["retreated_m"] = await self.while_holding(
-                        self.prepare_carry(retreat, preparation["retreat_steps"]), owned)
-            # Switch gait only after the reverse monitor has released its velocity input.
-            await self.command("carry", session_id=owned[1])
-            self.result["stage"] = "delivery_navigation"
-            delivery["status"] = "navigating"
-            await self.navigate_while_holding(destination, owned)
-            delivery["status"] = "arrived"
-            self.result["stage"] = "delivery_hold"
-            if identity(await self.status()) != owned:
-                raise RuntimeError("到达搬运终点时机器人会话已变更")
-            held = await self.command("stop", record_as="delivery_stop")
-        except BaseException:
-            delivery["status"] = "interrupted"
-            try:
-                current = await self.status()
-                if identity(current)[:2] == owned[:2] and current["robot"].get("phase") == "holding":
-                    await self.command("stop", record_as="delivery_stop")
-            except Exception as exc:
-                delivery["stop_recovery_error"] = str(exc)
-            raise
-        connection, session, generation = identity(held)
-        if (connection != owned[0] or generation != owned[2] + 1 or not session
-                or held["robot"].get("phase") != "holding"):
-            raise RuntimeError("搬运 STOP 后未确认保持会话")
-        self.result["stage"] = "replay"
-        try:
-            replayed = await self.command("replay", session_id=session)
-        except BaseException:
-            try:
-                current = await self.status()
-                if identity(current) == (connection, session, generation) and (current["running"] or any(
-                        op["command"] == "replay" and op["status"] == "pending" for op in current["recent_commands"])):
-                    await self.command("stop", record_as="replay_stop")
-            except Exception as exc:
-                delivery["stop_recovery_error"] = str(exc)
-            raise
-        request_id = self.result["requests"]["replay"]
-        operation = next(op for op in replayed["recent_commands"] if op["request_id"] == request_id)
-        delivery.update(status="replayed", replay_episode=operation.get("episode"))
-
-    async def prepare_carry(self, retreat, steps):
-        delivery = self.result["delivery"]
-
-        def report_steps(count, traveled):
-            delivery.update(retreated_steps=count, retreated_m=traveled)
+        delivery["status"] = "preparing"
 
         def prepared(state):
             robot = state["robot"]
+            if identity(state) != owned or robot.get("phase") != "holding":
+                raise RuntimeError("搬运准备期间保持会话已变更")
             if robot.get("reason") in CARRY_STAGES:
                 self.result["stage"] = robot["reason"]
             return robot.get("carry_lower_done") is True
 
-        await after(self.status, prepared, self.config["operations_timeout_s"], "手臂下放和头部平视到位")
-        delivery.update(retreat_steps=steps, retreated_steps=0)
-        self.result["stage"] = "carry_retreat"
-        return await retreat(steps, report_steps)
+        def report_steps(count, traveled):
+            delivery.update(retreated_steps=count, retreated_m=traveled)
 
-    async def navigate_while_holding(self, destination, owned):
         def record_retry():
-            self.result["delivery"]["retried"] = True
+            delivery["retried"] = True
 
-        return await self.while_holding(self.navigation.run_delivery(destination, on_retry=record_retry), owned)
-
-    async def while_holding(self, movement, owned):
-        async def watch_session():
-            while True:
-                state = await self.status()
-                if identity(state) != owned or state["robot"].get("phase") != "holding":
-                    raise RuntimeError("搬运中机器人离开本轮保持会话")
-                await asyncio.sleep(0.15)
-
-        movement_task = asyncio.create_task(movement)
-        monitor = asyncio.create_task(watch_session())
         try:
-            completed, _ = await asyncio.wait((movement_task, monitor), return_when=asyncio.FIRST_COMPLETED)
-            if monitor in completed:
-                await monitor
-            return await movement_task
-        finally:
-            movement_task.cancel()
-            monitor.cancel()
-            await asyncio.gather(movement_task, monitor, return_exceptions=True)
+            if not self.skip_grasp:
+                await self.record_grasp_pose(owned)
+            self.result["stage"] = "carry_preparation"
+            await self.command("carry", record_as="carry_lower", session_id=owned[1], lower_arms=True)
+            await after(self.status, prepared, self.config["operations_timeout_s"], "手臂下放和头部平视到位")
+            self.result["stage"] = "return_to_normal"
+            await self.navigation.return_to_normal(owned[1])
+            self.robot_status = {}
+            if preparation := self.config.get("carry_preparation"):
+                steps = preparation["retreat_steps"]
+                delivery.update(retreat_steps=steps, retreated_steps=0)
+                self.result["stage"] = "carry_retreat"
+                async with self.navigation.retreat_action(destination["map_id"]) as retreat:
+                    delivery["retreated_m"] = await retreat(steps, report_steps)
+            self.result["stage"] = "delivery_navigation"
+            delivery["status"] = "navigating"
+            await self.navigation.run_delivery(destination, on_retry=record_retry)
+            delivery["status"] = "arrived"
+            self.result["stage"] = "open_grippers"
+            await self.navigation.gripper.open(owned[1], self.config["operations_timeout_s"])
+            delivery["status"] = "opened"
+        except BaseException:
+            delivery["status"] = "interrupted"
+            # Only the preparation phase still belongs to the deployment session.
+            if self.result["stage"] in CARRY_STAGES | {"carry_preparation", "return_to_normal"}:
+                try:
+                    current = await self.status()
+                    if identity(current) == owned and current["robot"].get("phase") == "holding":
+                        await self.command("stop", record_as="delivery_stop")
+                except Exception as exc:
+                    self.result["stop_recovery_error"] = str(exc)
+            raise
 
     async def wait_for_attempt(self, state, owned, actions_before):
         deadline = time.monotonic() + self.config["attempt_timeout_s"]

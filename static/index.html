@@ -136,10 +136,21 @@
         <p id="demo-location" role="status"></p>
         <button id="demo-plan" class="full-btn">扫描并预览目标</button>
         <p id="demo-target" role="status"></p>
-        <div id="table-grasp-panel" aria-label="抓取与搬运">
-          <h3>抓取与搬运</h3>
+        <div class="sub-divider"></div>
+        <h2>搬运终点 <span id="demo-end-state"></span></h2>
+        <p id="demo-end-pose" role="status"></p>
+        <div class="row">
+          <button id="demo-end-current" title="记录机器人当前的位置和朝向">标记当前位姿</button>
+          <button id="demo-end-draw">在地图上画箭头</button>
+        </div>
+        <div class="row" id="demo-end-actions" hidden>
+          <button id="demo-end-cancel">取消</button>
+          <button id="demo-end-save" class="primary">保存终点</button>
+        </div>
+        <div id="table-grasp-panel" aria-label="搬运演示（跳过抓取）">
+          <h3>搬运演示（跳过抓取）</h3>
           <div class="row action-pair">
-            <button type="button" id="table-grasp-cancel" class="danger" hidden>结束抓取任务</button>
+            <button type="button" id="table-grasp-cancel" class="danger" hidden>结束演示任务</button>
           </div>
           <p id="table-grasp-phase" role="status">正在连接状态</p>
           <p id="table-grasp-robot"></p>

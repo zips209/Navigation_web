@@ -1803,3 +1803,6 @@ details.accordion > summary:hover {
 .demo-view #control-drawer > :not(#demo-tools) { display: none; }
 #demo-tools p { line-height: 1.6; }
 #demo-tools p:last-child { margin-bottom: 0; }
+#demo-end-state { margin-left: auto; color: var(--sky); font-size: 12px; }
+#demo-end-pose { margin: 0 0 8px; font-variant-numeric: tabular-nums; }
+#demo-end-actions { margin-top: 7px; }

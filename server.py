@@ -115,7 +115,7 @@ class Handler(BaseHTTPRequestHandler):
                                          'navigate','demo_navigate','pause','resume','cancel','clear_estop','stop_services') and self.server.grasp.snapshot()['active']:
                         return self.reply(409,{'error':'抓取任务正在运行，可使用结束抓取任务或导航急停'})
                     elif body['op']=='demo_navigate' and body.get('auto_grasp') is True:
-                        self.server.grasp.start(body)
+                        self.server.grasp.start(body, skip_grasp=True)
                         result=a.snapshot()
                     else:result=a.command(body['op'],body)
                 elif path=='/api/table-grasp':

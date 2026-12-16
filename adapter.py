@@ -46,10 +46,14 @@ class Adapter:
         except (OSError,ValueError):self.settings={}
         self.selected=self.settings.get('selected_map');self.execution_routes=self.settings.get('execution_routes',{})
 
-    def persist(self):
-        self.settings.update(selected_map=self.selected,execution_routes=self.execution_routes)
+    def persist(self, **changes):
+        settings=dict(self.settings,selected_map=self.selected,execution_routes=self.execution_routes,**changes)
         temp=self.data_root/'settings.tmp'
-        temp.write_text(json.dumps(self.settings,ensure_ascii=False));os.replace(temp,self.data_root/'settings.json')
+        temp.write_text(json.dumps(settings,ensure_ascii=False));os.replace(temp,self.data_root/'settings.json')
+        self.settings=settings
+
+    def demo_endpoint(self, map_id):
+        return self.settings.get('demo_endpoints',{}).get(map_id)
 
     def note(self,message,level='info'):
         with self.lock:self.events.append(dict(time=time.time(),level=level,message=message))
@@ -394,6 +398,7 @@ class Adapter:
                 services_checked=time.time(),maps=self.maps,map=active_map,localized_map=r.get('active_map_id') if self.bridge and r.get('current_mode')=='navigation' and r.get('localized') is True and self.pending!='relocate' else None,
                 pose=self.pose,pose_age=time.monotonic()-self.pose_received if self.pose_received else None,
                 control=self.control_state,control_error=self.control_error,
+                demo_endpoint=self.demo_endpoint(active_map),
                 goal=self.goal,demo_plan=self.demo_plan,table_clearance=table_clearance,demo_head_phase=self.demo_capture['head_phase'] if self.demo_capture else '',demo_extending=bool(self.demo_capture and self.demo_capture['extending']),task=task,pause_confirmed=confirmed if self.estop_active else (t=='paused' if multi else n=='paused'),estop_active=self.estop_active,trajectory=list(self.trajectory),
                 planned_path=getattr(self,'path',[]),events=list(self.events),error=self.control_error or self.error or self.tour.get('error_code','') or ('导航失败，请检查运行记录或重新指定目标。' if n=='failed' else ''),cloud_version=self.cloud_version,last_result=self.last_result,
                 runtime=r,mapping=self.mapping))
@@ -584,6 +589,15 @@ class Adapter:
 
     def command(self,op,args):
         with self.commands:
+            if op=='save_demo_endpoint':
+                map_id=args['map_id']
+                pose=self.pose_args(args['pose'])
+                with self.lock:
+                    if not map_id or map_id!=self.runtime.get('active_map_id'):
+                        raise ValueError('当前地图已变化，请重新标记搬运终点。')
+                    self.persist(demo_endpoints={**self.settings.get('demo_endpoints',{}),map_id:pose})
+                    self.note('搬运终点已保存')
+                    return self.snapshot()
             with self.lock:self.pending=op;self.error='';self.last_result={}
             try:
                 result={}

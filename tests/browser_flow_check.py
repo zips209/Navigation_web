@@ -14,6 +14,7 @@ class FlowRobot(Robot):
     def request(self,method,path,body=None,timeout=10):
         if path=='/api/v1/mapping/status':return {'state':'mapping' if self.runtime['current_mode']=='new_mapping' else 'idle','session_id':'mock-session' if self.runtime['current_mode']=='new_mapping' else ''}
         result=super().request(method,path,body,timeout)
+        if path=='/api/v1/maps':result['maps'][0]['name']='demo'
         if method=='PUT' and path=='/api/v1/runtime/mode' and body=={'mode':'idle'}:
             self.runtime.update(current_mode='idle',desired_mode='idle',active_map_id='',localized=False,transition_id='stopped')
         if method=='POST':
@@ -29,7 +30,9 @@ class FlowRobot(Robot):
                 self.runtime.update(current_mode='localizing',desired_mode='navigation',localized=False)
             elif path.endswith('/nav/pause'):self.adapter.receive({'type':'nav.status','payload':{'state':'paused' if body['data'] else 'pursuing'}})
             elif path.endswith('/nav/cancel'):self.adapter.receive({'type':'nav.status','payload':{'state':'canceled'}})
-            elif path.endswith('/tour/pause'):self.tour['state']='paused'
+            elif path.endswith('/tour/pause'):
+                self.tour['state']='paused'
+                self.adapter.receive({'type':'nav.tour.status','payload':dict(self.tour)})
             elif path.endswith('/tour/resume'):self.tour['state']='running'
             elif path.endswith('/tour/stop'):self.tour['state']='stopped'
         return result
@@ -91,6 +94,33 @@ with tempfile.TemporaryDirectory() as temp,sync_playwright() as p:
         page.evaluate("() => {state.error='';localizationFeedback={mapId:'old-map',transitionId:'old'};render();}")
         assert '地图已切换' in page.locator('#notice').inner_text()
         assert ('POST','/api/v1/nav/initial_pose',{'x':1.25,'y':-.5,'yaw':1.5707963267948966}) in robot.calls
+        # The endpoint is local to this map. Editing it never calls the robot.
+        page.locator('#nav-demo-tab').click()
+        assert page.locator('#demo-end-current').is_disabled()
+        a.ws_connected=True
+        a.receive({'type':'nav.pose','payload':{'x':1.2,'y':-.8,'yaw':-.75}})
+        start=len(robot.calls)
+        page.locator('#demo-end-current').click()
+        a.receive({'type':'nav.pose','payload':{'x':2,'y':1,'yaw':0}})
+        page.wait_for_function('() => state.pose.x===2')
+        page.locator('#demo-end-save').click()
+        page.wait_for_function('() => !busy && !demoEndDraft')
+        assert a.demo_endpoint('m')=={'x':1.2,'y':-.8,'yaw':-.75}
+        page.locator('#demo-end-current').click()
+        page.locator('#demo-end-cancel').click()
+        assert page.evaluate('() => demoEndpoint().x')==1.2
+        page.locator('#demo-end-draw').click()
+        box=page.locator('#map').bounding_box()
+        x=box['x']+box['width']/2-84;y=box['y']+box['height']/2+56
+        origin=page.evaluate('() => [camera.x-84/camera.scale,camera.y-56/camera.scale]')
+        page.mouse.move(x,y);page.mouse.down();page.mouse.move(x,y-50,steps=5);page.mouse.up()
+        page.locator('#demo-end-save').click()
+        page.wait_for_function('() => !busy && !demoEndDraft')
+        point=Adapter(robot,temp).demo_endpoint('m')
+        assert [point['x'],point['y']]==origin and point['yaw']==1.5707963267948966
+        assert robot.calls[start:]==[]
+        page.locator('#nav-live-tab').click()
+        assert page.evaluate('() => !selection && !picking')
         page.locator('#coordinate-kind').select_option('goal');page.locator('#coordinate-apply').click()
         page.locator('#route-name').fill('单点验证');page.locator('#save-waypoints').click()
         page.wait_for_function('() => !busy && !!state.last_result.route_id')
@@ -119,7 +149,7 @@ with tempfile.TemporaryDirectory() as temp,sync_playwright() as p:
         assert stop_services.is_disabled()
         assert ('PUT','/api/v1/runtime/mode',{'mode':'idle'}) in robot.calls
         assert not errors,errors
-        result={'flows':['mapping start/save','map activation','initial pose','route save','single navigate/pause/resume/cancel','multi navigate/pause/resume/stop','stop services from topbar'],'errors':errors,'robot':'isolated mock'}
+        result={'flows':['mapping start/save','map activation','initial pose','demo endpoint from pose and arrow','route save','single navigate/pause/resume/cancel','multi navigate/pause/resume/stop','stop services from topbar'],'errors':errors,'robot':'isolated mock'}
         (Path(__file__).resolve().parents[1]/'validation'/'browser-flow.json').write_text(json.dumps(result,ensure_ascii=False,indent=2))
         print(json.dumps(result,ensure_ascii=False))
     finally:browser.close();server.shutdown();server.server_close()
