@@ -81,7 +81,6 @@ const demoTask = (() => {
     status,
     reset() { currentId = null; error = ''; },
     get active() { return !!latest.active; },
-    get stage() { return currentId && currentId === latest.task_id ? latest.stage : null; },
     get showPlan() { return latest.active && !['starting','scanning'].includes(latest.stage); },
     get pending() { return pending; },
     get available() { return online && !latest.unavailable; }

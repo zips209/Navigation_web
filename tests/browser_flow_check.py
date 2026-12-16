@@ -151,14 +151,12 @@ with tempfile.TemporaryDirectory() as temp,sync_playwright() as p:
         page.wait_for_function("() => state?.mode==='idle' && !busy")
         assert stop_services.is_disabled()
         assert ('PUT','/api/v1/runtime/mode',{'mode':'idle'}) in robot.calls
-        # Demo keeps the task status immediately below Start in the right drawer.
+        # Demo offers a selectable map, two actions and live status in the bottom dock.
         from types import SimpleNamespace
         scans=[]
         a.head_scan=SimpleNamespace(sweep=lambda *args,**kwargs: scans.append('sweep'))
         page.locator('#nav-demo-tab').click()
         assert page.locator('#control-drawer button:visible').all_text_contents()==['加载地图并定位','开始演示']
-        assert page.locator('#demo-go + #table-grasp-panel').is_visible()
-        assert page.evaluate("() => $('control-drawer').offsetHeight > innerHeight / 2")
         page.locator('#demo-map').select_option('other')
         page.locator('#demo-load').click()
         page.wait_for_function("() => !busy && state.runtime.active_map_id==='other'")
@@ -225,21 +223,16 @@ with tempfile.TemporaryDirectory() as temp,sync_playwright() as p:
         page.wait_for_function("() => !$('demo-go').disabled")
         page.locator('#demo-go').click()
         page.wait_for_function("() => $('table-grasp-phase').textContent==='正在扫描小桌'")
-        current=page.locator('#demo-progress [aria-current="step"]')
-        assert current.inner_text()=='扫描小桌'
         assert launches==[('m',True,None)] and page.locator('#demo-go').is_disabled()
         assert page.locator('#control-drawer button:visible').count()==2
         task_id=server.grasp.job.identifier
         server.grasp.publish(dict(stage='navigation',task_id=task_id))
         page.wait_for_function("() => $('table-grasp-phase').textContent==='正在前往桌前'")
-        assert current.inner_text()=='导航到桌前'
-        assert page.locator('#demo-progress .done').count()==2
         server.grasp.publish(dict(stage='complete',task_id=task_id,delivery={'status':'opened'}))
         with server.grasp.lock:
             server.grasp.job=None
         page.wait_for_function("() => $('table-grasp-phase').textContent==='演示完成' && !$('demo-go').disabled")
         assert '双夹爪已打开' in page.locator('#table-grasp-feedback').inner_text()
-        assert page.locator('#demo-progress .done').count()==6 and current.count()==0
         assert not errors,errors
         result={'flows':['mapping start/save','map activation','initial pose','demo endpoint from pose and arrow','route save','single navigate/pause/resume/cancel','multi navigate/pause/resume/stop','stop services from topbar','demo localization sweep and manual pose','one-click demo and live task status'],'errors':errors,'robot':'isolated mock'}
         (Path(__file__).resolve().parents[1]/'validation'/'browser-flow.json').write_text(json.dumps(result,ensure_ascii=False,indent=2))

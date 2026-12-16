@@ -122,6 +122,10 @@
         <button type="button" id="clear-estop" class="clear-estop-btn" hidden>解除急停</button>
       </div>
       <div class="dock-actions">
+        <div id="table-grasp-panel" role="status" aria-live="polite" aria-atomic="true">
+          <span id="table-grasp-phase">等待选择地图</span>
+          <span id="table-grasp-feedback"></span>
+        </div>
         <button type="button" id="table-grasp-cancel" class="danger" hidden>结束演示</button>
         <button id="execute" class="primary">开始执行</button>
         <button id="resume">恢复导航</button>
@@ -138,21 +142,6 @@
         <select id="demo-map"></select>
         <button id="demo-load" class="accent-outline">加载地图并定位</button>
         <button id="demo-go" class="primary">开始演示</button>
-        <div id="table-grasp-panel">
-          <h2>任务状态</h2>
-          <div class="demo-current" role="status" aria-live="polite" aria-atomic="true">
-            <strong id="table-grasp-phase">等待选择地图</strong>
-            <span id="table-grasp-feedback"></span>
-          </div>
-          <ol id="demo-progress" aria-label="演示进度">
-            <li>地图定位</li>
-            <li>扫描小桌</li>
-            <li>导航到桌前</li>
-            <li>调整姿态并复位</li>
-            <li>搬运到终点</li>
-            <li>打开夹爪</li>
-          </ol>
-        </div>
       </section>
       <section class="drawer-section">
         <h2><span class="step-badge">01</span><span>地图</span></h2>
