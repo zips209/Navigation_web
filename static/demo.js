@@ -78,6 +78,33 @@ function demoStatus(map,loaded,localized){
   return ['准备就绪',map.name+' 已定位，可以开始演示','ready'];
 }
 
+// Each group corresponds to one step below the map localization row.
+const demoStages=[
+  ['starting','scanning'],
+  ['delivery_endpoint','standby','navigation'],
+  ['handoff','connect','hold_pose','carry_preparation','carry_return_to_start',
+    'carry_retract_hands','carry_lower_at_sides','carry_level_head','return_to_normal'],
+  ['carry_retreat','delivery_navigation'],
+  ['open_grippers']
+];
+function renderDemoProgress(loaded,localized){
+  const steps=$('demo-progress').children;
+  const stage=demoTask.stage;
+  const group=demoStages.findIndex(stages=>stages.includes(stage));
+  let completed=localized?1:0;
+  let current=loaded && !localized?0:-1;
+  if(stage==='complete' && localized){
+    completed=steps.length;
+  }else if(group>=0 && (demoTask.active || localized)){
+    completed=current=group+1;
+  }
+  for(let i=0;i<steps.length;i++){
+    steps[i].classList.toggle('done',i<completed);
+    if(i===current)steps[i].setAttribute('aria-current','step');
+    else steps[i].removeAttribute('aria-current');
+  }
+}
+
 function renderDemoControls(){
   if(!state)return;
   const runtime=state.runtime;
@@ -99,6 +126,7 @@ function renderDemoControls(){
   $('table-grasp-cancel').hidden=!demoTask.active;
   $('table-grasp-cancel').disabled=demoTask.pending;
   const [phase,detail='',tone='']=demoStatus(map,selected,localized);
+  renderDemoProgress(selected,localized);
   $('table-grasp-panel').dataset.tone=tone;
   if($('table-grasp-phase').textContent!==phase)$('table-grasp-phase').textContent=phase;
   if($('table-grasp-feedback').textContent!==detail)$('table-grasp-feedback').textContent=detail;

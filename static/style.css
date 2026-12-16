@@ -1807,14 +1807,19 @@ details.accordion > summary:hover {
 
 .demo-view #control-drawer {
   bottom: auto;
+  min-height: min(60vh, calc(100% - 28px));
+  max-height: calc(100% - 28px);
   padding: 16px;
 }
 #demo-tools {
+  flex: 1 0 auto;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto auto auto 1fr;
   gap: 10px;
 }
-#demo-tools label {
+#demo-tools label, #table-grasp-panel h2 {
+  margin: 0;
   font-size: 13px;
   font-weight: 600;
   color: var(--text-secondary);
@@ -1831,7 +1836,7 @@ details.accordion > summary:hover {
 .demo-view .dock-sep,
 .demo-view .dock-status-row:has(#clear-estop[hidden]) { display: none; }
 @media (max-width: 980px) {
-  .demo-view #control-drawer { order: 4; padding: 0; }
+  .demo-view #control-drawer { order: 4; padding: 0; min-height: 0; max-height: none; }
   .demo-view .execution-dock { order: 6; }
 }
 @media (max-width: 420px) {
