@@ -13,10 +13,10 @@ function resetDemoEndpoint(){
 function renderDemoEndpoint(loaded,editable){
   const end=demoEndpoint(), drawing=picking==='demo-end';
   $('demo-end-state').textContent=demoEndDraft?'尚未保存':loaded && end?'已保存':'';
-  $('demo-end-pose').textContent=!loaded?'请先加载地图。':
-    drawing?'按下确定终点，拖动箭头设置到达朝向。':
+  $('demo-end-pose').textContent=!loaded?'请先加载地图':
+    drawing?'在地图上拖出终点和朝向':
     end?`X ${end.x.toFixed(2)} m · Y ${end.y.toFixed(2)} m · 朝向 ${(end.yaw*180/Math.PI).toFixed(1)}°`:
-    '请选择一种方式标记终点和朝向。';
+    '请选择终点标记方式';
   $('demo-end-current').disabled=!editable || !state.localized_map || !state.ws_connected || !state.pose;
   $('demo-end-draw').disabled=!editable;
   $('demo-end-draw').classList.toggle('selected',drawing);
@@ -78,7 +78,7 @@ function demoStatus(map,loaded,localized){
     return ['正在定位',demoSweep?'10 秒未定位将自动转头补扫':'可在「实时导航」中手动标记位置和朝向'];
   }
   if(task)return task;
-  if(!state.demo_endpoint)return ['请设置搬运终点','在「加载地图并定位」下方打开「演示搬运终点」'];
+  if(!state.demo_endpoint)return ['请设置搬运终点','在「演示地图」下方打开「演示搬运终点」'];
   if(state.control?.stick_active)return ['手柄正在控制','松开手柄后可开始演示'];
   if(state.goal || state.mode!=='ready')return ['等待导航空闲'];
   if(!state.pose)return ['已定位，正在获取机器人位置'];

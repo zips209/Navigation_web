@@ -100,7 +100,8 @@ with tempfile.TemporaryDirectory() as temp,sync_playwright() as p:
         # The endpoint is local to this map. Editing it never calls the robot.
         assert page.locator('#demo-end-settings').is_hidden()
         page.locator('#nav-demo-tab').click()
-        assert page.locator('#demo-load + #demo-end-settings + #demo-go').is_visible()
+        assert page.locator('#demo-map + .demo-field-label + #demo-end-settings + #demo-load + #demo-go').is_visible()
+        assert page.locator('#demo-end-settings').bounding_box()['height']==page.locator('#demo-map').bounding_box()['height']
         page.locator('#demo-end-settings summary').click()
         assert page.locator('#demo-end-current').is_disabled()
         a.ws_connected=True

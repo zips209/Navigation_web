@@ -138,13 +138,17 @@
     <!-- Right Floating Glass Control Panel -->
     <aside id="control-drawer" class="control-drawer" aria-label="地图与路线控制">
       <section id="demo-tools" hidden>
-        <label for="demo-map">演示地图</label>
+        <label class="demo-field-label" for="demo-map">演示地图</label>
         <select id="demo-map"></select>
-        <button id="demo-load" class="accent-outline">加载地图并定位</button>
+        <div class="demo-field-label">
+          <span id="demo-end-label">演示搬运终点</span>
+          <span id="demo-end-state"></span>
+        </div>
         <details class="accordion" id="demo-end-settings">
-          <summary>演示搬运终点 <span id="demo-end-state"></span></summary>
+          <summary aria-labelledby="demo-end-label demo-end-pose">
+            <span id="demo-end-pose">请先加载地图</span>
+          </summary>
           <div class="accordion-body">
-            <p id="demo-end-pose" role="status"></p>
             <div class="row">
               <button id="demo-end-current" title="记录机器人当前的位置和朝向">标记当前位姿</button>
               <button id="demo-end-draw">在地图上画箭头</button>
@@ -155,6 +159,7 @@
             </div>
           </div>
         </details>
+        <button id="demo-load" class="accent-outline">加载地图并定位</button>
         <button id="demo-go" class="primary">开始演示</button>
       </section>
       <section class="drawer-section">

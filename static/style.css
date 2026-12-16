@@ -1801,9 +1801,8 @@ details.accordion > summary:hover {
 }
 
 .demo-view #control-drawer > :not(#demo-tools) { display: none; }
-#demo-end-state { margin: 0 8px 0 auto; color: var(--sky); font-size: 12px; }
-#demo-end-pose { margin: 0 0 8px; font-variant-numeric: tabular-nums; }
-#demo-end-actions { margin-top: 7px; }
+#demo-end-state { color: var(--sky); font-size: 12px; font-weight: 400; }
+#demo-end-pose { font-variant-numeric: tabular-nums; }
 
 .demo-view #control-drawer {
   bottom: auto;
@@ -1814,14 +1813,32 @@ details.accordion > summary:hover {
   grid-template-columns: minmax(0, 1fr);
   gap: 10px;
 }
-#demo-tools label {
+.demo-field-label {
+  display: flex;
+  justify-content: space-between;
   font-size: 13px;
   font-weight: 600;
   color: var(--text-secondary);
 }
-#demo-tools select { width: 100%; min-height: 38px; }
+#demo-end-settings {
+  width: 100%;
+  margin: 0;
+  background: var(--bg-input);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+}
+#demo-map { min-height: 38px; }
+#demo-end-settings > summary {
+  min-height: 36px;
+  padding: 6px 5px 6px 10px;
+  gap: 8px;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 400;
+}
+#demo-end-settings > summary::after { flex: none; border-width: 0 2px 2px 0; border-color: currentColor; }
+#demo-end-settings:focus-within, #demo-end-settings[open] { border-color: var(--line-focus); }
 #demo-tools > button { min-height: 44px; font-size: 14px; }
-#demo-end-settings { flex: none; margin: 0; }
 .demo-view #notice:not(.error),
 .demo-view #gesture,
 .demo-view #navigation-hint,
