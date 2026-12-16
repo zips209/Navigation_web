@@ -98,6 +98,9 @@ with tempfile.TemporaryDirectory() as temp,sync_playwright() as p:
         assert '地图已切换' in page.locator('#notice').inner_text()
         assert ('POST','/api/v1/nav/initial_pose',{'x':1.25,'y':-.5,'yaw':1.5707963267948966}) in robot.calls
         # The endpoint is local to this map. Editing it never calls the robot.
+        assert page.locator('#demo-end-settings').is_hidden()
+        page.locator('#nav-demo-tab').click()
+        assert page.locator('#demo-load + #demo-end-settings + #demo-go').is_visible()
         page.locator('#demo-end-settings summary').click()
         assert page.locator('#demo-end-current').is_disabled()
         a.ws_connected=True
@@ -122,7 +125,15 @@ with tempfile.TemporaryDirectory() as temp,sync_playwright() as p:
         point=Adapter(robot,temp).demo_endpoint('m')
         assert [point['x'],point['y']]==origin and point['yaw']==1.5707963267948966
         assert robot.calls[start:]==[]
+        page.locator('#demo-end-draw').click()
+        page.locator('#demo-map').select_option('other')
+        assert page.locator('#demo-end-draw').is_disabled()
+        assert page.evaluate('() => !picking && !demoEndpoint()')
+        page.locator('#demo-map').select_option('m')
+        assert page.locator('#demo-end-state').inner_text()=='已保存'
+        page.locator('#demo-end-draw').click()
         page.locator('#nav-live-tab').click()
+        assert page.locator('#demo-end-settings').is_hidden()
         assert page.evaluate('() => !selection && !picking')
         page.locator('#coordinate-kind').select_option('goal');page.locator('#coordinate-apply').click()
         page.locator('#route-name').fill('单点验证');page.locator('#save-waypoints').click()
@@ -175,7 +186,7 @@ with tempfile.TemporaryDirectory() as temp,sync_playwright() as p:
         page.evaluate("() => {demoSweep={mapId:state.map,transition:state.runtime.transition_id,at:performance.now()+10000};}")
         page.locator('#nav-live-tab').click()
         page.locator('#pick-location').click()
-        assert page.evaluate("() => !demoSweep") and page.locator('#demo-end-draw').is_disabled()
+        assert page.evaluate("() => !demoSweep") and page.locator('#demo-end-settings').is_hidden()
         box=page.locator('#map').bounding_box()
         x=box['x']+box['width']/2;y=box['y']+box['height']/2
         page.mouse.move(x,y);page.mouse.down();page.mouse.move(x,y-60,steps=5);page.mouse.up()

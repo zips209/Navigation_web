@@ -460,7 +460,7 @@ const {draw, fit, setPoseTarget, unproject, hitAt, heightRange, heightColorCss} 
           state?.bridge,state?.mode,!!state?.localized_map,state?.task?.arrived]);
       }
       const edits=preview?'':JSON.stringify([multi,multi?waypoints:null,selection,selectionKind,drag?.action==='mark',
-        (demoView || $('demo-end-settings').open) && demoEndpoint(),!!demoEndDraft]);
+        demoView && demoEndpoint(),!!demoEndDraft]);
       const vizKey=JSON.stringify([viz.heightColor,viz.showMap,viz.showLive,viz.liveBoost,viz.showGrid,viz.showTrajectory,viz.showFootprint,viz.pointSize,hoverWorld?.x,hoverWorld?.y,poseDisplay?.x,poseDisplay?.y,poseDisplay?.yaw]);
       const scene=[w,h,ratio,view3d,camera.x,camera.y,camera.z,camera.scale,camera.angle,camera.tilt,
         demoView,demoView && demoTask.showPlan && state?.demo_plan?.id,preview,mapPoints,livePoints,preview?'':statusGeometry,edits,vizKey,inspectedPoint];
@@ -538,7 +538,7 @@ const {draw, fit, setPoseTarget, unproject, hitAt, heightRange, heightColorCss} 
       }
     }
     if(selection&&(!demoView||selectionKind==='location'))arrow(project,selection,selectionKind==='location'?'#c49bff':'#f7d070',selectionKind==='location'?'初始位姿':'目标位姿');
-    if(demoView || $('demo-end-settings').open){
+    if(demoView){
       const end=demoEndpoint();
       if(end){
         arrow(project,end,'#38bdf8','',{length:38});

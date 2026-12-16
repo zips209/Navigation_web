@@ -141,6 +141,20 @@
         <label for="demo-map">演示地图</label>
         <select id="demo-map"></select>
         <button id="demo-load" class="accent-outline">加载地图并定位</button>
+        <details class="accordion" id="demo-end-settings">
+          <summary>演示搬运终点 <span id="demo-end-state"></span></summary>
+          <div class="accordion-body">
+            <p id="demo-end-pose" role="status"></p>
+            <div class="row">
+              <button id="demo-end-current" title="记录机器人当前的位置和朝向">标记当前位姿</button>
+              <button id="demo-end-draw">在地图上画箭头</button>
+            </div>
+            <div class="row" id="demo-end-actions" hidden>
+              <button id="demo-end-cancel">取消</button>
+              <button id="demo-end-save" class="primary">保存终点</button>
+            </div>
+          </div>
+        </details>
         <button id="demo-go" class="primary">开始演示</button>
       </section>
       <section class="drawer-section">
@@ -210,20 +224,6 @@
         </div>
       </section>
 
-      <details class="accordion" id="demo-end-settings">
-        <summary>演示搬运终点 <span id="demo-end-state"></span></summary>
-        <div class="accordion-body">
-          <p id="demo-end-pose" role="status"></p>
-          <div class="row">
-            <button id="demo-end-current" title="记录机器人当前的位置和朝向">标记当前位姿</button>
-            <button id="demo-end-draw">在地图上画箭头</button>
-          </div>
-          <div class="row" id="demo-end-actions" hidden>
-            <button id="demo-end-cancel">取消</button>
-            <button id="demo-end-save" class="primary">保存终点</button>
-          </div>
-        </div>
-      </details>
       <details class="event-panel accordion">
         <summary>运行记录</summary>
         <div id="events"></div>

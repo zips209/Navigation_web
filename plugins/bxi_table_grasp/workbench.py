@@ -270,7 +270,7 @@ class WorkbenchGrasp:
             if config.get("delivery"):
                 goal = self.adapter.demo_endpoint(map_id)
                 if goal is None:
-                    raise ValueError("请在「实时导航」中为当前地图保存演示搬运终点")
+                    raise ValueError("请在 Demo 的「演示搬运终点」中为当前地图保存终点")
                 config["delivery"] = {"map_id": map_id, "goal": goal}
             if self.adapter.estop_active or self.adapter._has_task() or self.adapter.control_state.get("stick_active"):
                 raise ValueError("请先结束当前任务或解除接管")

@@ -356,11 +356,13 @@ if(toggleDrawerBtn){
 const navLiveTab=$('nav-live-tab'),navLibraryTab=$('nav-library-tab');
 function setActiveView(view){
   const inLibrary=view==='library';
-  if(view!=='demo')demoSweep=null;
+  if(demoView && view!=='demo'){
+    demoSweep=null;
+    resetDemoEndpoint();
+    $('demo-end-settings').open=false;
+  }
   demoView=view==='demo';
   if(demoView){
-    if(picking==='demo-end')endMarking();
-    demoEndDraft=null;
     previewGeneration++;
     libraryView=null;libraryCloud=null;picking=null;
     $('navigation-panel').classList.remove('drawer-collapsed');

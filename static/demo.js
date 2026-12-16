@@ -3,7 +3,12 @@
 let demoSweep = null;
 let demoEndDraft = null;
 function demoEndpoint(){
+  if($('demo-map').value!==state?.runtime?.active_map_id)return null;
   return demoEndDraft || state?.demo_endpoint;
+}
+function resetDemoEndpoint(){
+  if(picking==='demo-end')endMarking();
+  demoEndDraft=null;
 }
 function renderDemoEndpoint(loaded,editable){
   const end=demoEndpoint(), drawing=picking==='demo-end';
@@ -29,7 +34,7 @@ on('demo-end-cancel',()=>{
   demoEndDraft=null;endMarking();notice('已取消终点标记。');
 });
 on('demo-end-save',async()=>{
-  if(await command('save_demo_endpoint',{map_id:state.map,pose:demoEndDraft})){
+  if(await command('save_demo_endpoint',{map_id:$('demo-map').value,pose:demoEndDraft})){
     demoEndDraft=null;renderControls();draw();
     notice('搬运终点已保存。');
   }
@@ -53,8 +58,10 @@ $('demo-end-settings').ontoggle=()=>{
 };
 $('demo-map').onchange=()=>{
   demoSweep=null;
+  resetDemoEndpoint();
   demoTask.reset();
   renderDemoControls();
+  draw();
 };
 
 function demoStatus(map,loaded,localized){
@@ -71,7 +78,7 @@ function demoStatus(map,loaded,localized){
     return ['正在定位',demoSweep?'10 秒未定位将自动转头补扫':'可在「实时导航」中手动标记位置和朝向'];
   }
   if(task)return task;
-  if(!state.demo_endpoint)return ['请设置搬运终点','在「实时导航」中打开「演示搬运终点」'];
+  if(!state.demo_endpoint)return ['请设置搬运终点','在「加载地图并定位」下方打开「演示搬运终点」'];
   if(state.control?.stick_active)return ['手柄正在控制','松开手柄后可开始演示'];
   if(state.goal || state.mode!=='ready')return ['等待导航空闲'];
   if(!state.pose)return ['已定位，正在获取机器人位置'];
@@ -79,19 +86,16 @@ function demoStatus(map,loaded,localized){
 }
 
 function renderDemoControls(){
-  if(!state)return;
+  if(!state || !demoView)return;
   const runtime=state.runtime;
   const loaded=!!runtime.active_map_id && runtime.desired_mode==='navigation';
   const active=!!state.goal || ['mapping','navigating','paused'].includes(state.mode);
   const available=connected && state.bridge && !busy && !state.services_starting && !active &&
     !demoTask.active && !demoTask.pending;
-  if(!demoView){
-    renderDemoEndpoint(loaded,loaded && available && picking!=='location');
-    return;
-  }
   const map=state.maps.find(m=>m.id===$('demo-map').value);
   const selected=loaded && runtime.active_map_id===map?.id;
   const localized=selected && state.localized_map===map.id;
+  renderDemoEndpoint(selected,selected && available);
   $('demo-map').disabled=!available && !demoSweep;
   $('demo-load').disabled=!available || !map?.available;
   $('demo-go').disabled=!available || !localized || !state.pose || !state.demo_endpoint ||
