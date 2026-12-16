@@ -9,10 +9,13 @@ async def choose_prompt(client, config, spec, target, images):
     tasks = spec.get("task_options") or [spec["task"]]
     choices = "\n".join(f"{i}. {task}" for i, task in enumerate(tasks))
     prompt = (
-        "三张照片依次来自同一机器人的头部、左腕、右腕，是抓取前的现场。"
-        f"目标是{target}。根据头部图识别桌面物品和位置，用腕部图核对物品与各夹爪的相对位置。"
-        "从下列指令中选出与可见物品、指定目标和适合抓取的手最匹配的一条。"
-        "若多条同样合适，优先选择排在前面的指令。只返回所选编号。\n" + choices
+        "三张图依次是机器人当前的头部、左腕、右腕画面。"
+        f"目标范围为「{target}」。从候选指令中选出当前最容易抓稳并提起的物品和夹爪组合。"
+        "先用头部图识别桌面上可见的候选物品、位置和周围障碍。"
+        "再结合左腕和右腕图，分别判断两只夹爪接近各物品的路径、对准程度和夹指两侧的空间。"
+        "按每条指令指定的物品和手比较抓取成功的可能性，优先选择路径无遮挡、夹指有空间闭合、容易对准的组合。"
+        "条件相近时，选需要移动和调整姿态更少的组合。候选顺序不代表优先级。"
+        "仅输出所选指令的编号。\n" + choices
     )
     payload = {
         "model": config["qwen_model"], "stream": False, "think": False,

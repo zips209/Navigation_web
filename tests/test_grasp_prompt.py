@@ -18,6 +18,10 @@ def test_prompt_is_an_exact_option_from_three_views(choice):
         assert message["images"] == ["H", "L", "R"]
         assert "0. 右手抓瓶子" in message["content"] and "1. 左手抓瓶子" in message["content"]
         assert "水瓶" in message["content"]
+        assert "头部、左腕、右腕" in message["content"]
+        assert "最容易抓稳并提起的物品和夹爪组合" in message["content"]
+        assert "路径无遮挡" in message["content"] and "夹指有空间闭合" in message["content"]
+        assert "优先选择排在前面" not in message["content"]
         assert body["format"]["properties"]["choice"]["enum"] == [0, 1]
         return httpx.Response(200, json={"message": {"content": json.dumps({"choice": choice})},
                                          "total_duration": 423000000, "load_duration": 5000000})
