@@ -235,11 +235,15 @@ with tempfile.TemporaryDirectory() as temp,sync_playwright() as p:
         page.wait_for_function("() => !$('demo-go').disabled")
         page.locator('#demo-go').click()
         page.wait_for_function("() => $('table-grasp-phase').textContent==='正在扫描小桌'")
-        assert launches==[('m',True,None)] and page.locator('#demo-go').is_disabled()
+        assert launches==[('m',False,None)] and page.locator('#demo-go').is_disabled()
         assert page.locator('#control-drawer button:visible').count()==2
         task_id=server.grasp.job.identifier
         server.grasp.publish(dict(stage='navigation',task_id=task_id))
         page.wait_for_function("() => $('table-grasp-phase').textContent==='正在前往桌前'")
+        server.grasp.publish(dict(stage='prompt',task_id=task_id))
+        page.wait_for_function("() => $('table-grasp-phase').textContent.includes('三路画面')")
+        server.grasp.publish(dict(stage='inference',task_id=task_id,policy_task='左手抓水瓶'))
+        page.wait_for_function("() => $('table-grasp-feedback').textContent==='左手抓水瓶'")
         server.grasp.publish(dict(stage='complete',task_id=task_id,delivery={'status':'opened'}))
         with server.grasp.lock:
             server.grasp.job=None

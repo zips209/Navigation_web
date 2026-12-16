@@ -2,7 +2,8 @@
 const demoTask = (() => {
   const phases = {idle:'待开始',starting:'正在准备演示',scanning:'正在扫描小桌',delivery_endpoint:'核对搬运终点',preload:'加载抓取模型',
     standby:'检查部署服务',hold_pose:'保持当前姿态',
-    navigation:'正在前往桌前',handoff:'已到桌前，正在切换部署姿态',connect:'正在连接机器人',inference:'正在推理抓取',
+    navigation:'正在前往桌前',handoff:'已到桌前，正在切换部署姿态',connect:'正在连接机器人',
+    prompt:'千问正在根据三路画面选择提示词',inference:'正在推理抓取',
     hold:'正在停止并保持夹持',capture:'正在采集两路验收图像',qwen:'千问正在判断抓取结果',
     record_grasp_pose:'正在保存抓取姿势',carry_preparation:'正在准备搬运',
     carry_return_to_start:'双臂回到初始姿势',
@@ -33,6 +34,7 @@ const demoTask = (() => {
     const phase = phases[task.stage] || '正在执行演示';
     if (task.stage === 'canceled') return [phase];
     if (task.error) return ['演示中断', task.error, 'error'];
+    if (task.stage === 'inference') return [phase, task.policy_task];
     if (task.stage === 'complete') return [phase, task.delivery_status === 'opened' ? '已到达搬运终点，双夹爪已打开' : '', 'ready'];
     if (task.stage === 'scanning') {
       return [phase, state.demo_head_phase || (state.demo_extending ? '正在补扫' : '正在采集点云并规划桌前目标')];

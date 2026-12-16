@@ -84,7 +84,7 @@ async def judge(client, config, evidence):
 
 class GraspTask:
     def __init__(self, client, navigation, config, key, result, directory, *,
-                 capture=capture_cameras, verifier=judge):
+                 capture=capture_cameras, verifier=judge, capture_prompt=None):
         self.client = client
         self.navigation = navigation
         self.config = config
@@ -94,6 +94,7 @@ class GraspTask:
         self.result = result
         self.directory = directory
         self.capture = capture
+        self.capture_prompt = capture_prompt
         self.verifier = verifier
         self.robot_status = {}
         self.model_id = config["model_id"]
@@ -175,18 +176,28 @@ class GraspTask:
         info_state = await after(info, ready, self.config["bxi"]["deployment_timeout_s"], "机器人部署复位")
         self.state_names = info_state["profile_spec"]["state_names"]
 
-    async def execute(self):
-        destination = self.config.get("delivery")
-        if destination:
-            self.result["stage"] = "delivery_endpoint"
-            await self.navigation.require_localized(destination["map_id"])
-            self.result["delivery"] = {**destination, "status": "pending"}
-        if self.skip_grasp:
-            self.result.update(stage="standby", decision="skipped")
-            await self.check_standby()
-        else:
-            self.result["stage"] = "preload"
-            await self.prepare_model()
+    async def warm_prompt(self):
+        # Loading Qwen can overlap navigation. Only the actual choice is required.
+        with suppress(httpx.HTTPError):
+            await self.client.post(self.api + "grasp-prompt/warmup", headers=self.headers,
+                                   timeout=self.config["qwen_timeout_s"])
+
+    async def select_prompt(self):
+        self.result["stage"] = "prompt"
+        start = time.monotonic()
+        images = await self.capture_prompt(self.config)
+        capture_ms = round((time.monotonic() - start) * 1000)
+        response = await self.client.post(
+            self.api + "grasp-prompt", headers=self.headers, timeout=self.config["qwen_timeout_s"] + 5,
+            json={"model_id": self.model_id, "target": self.config["target"], **images})
+        if response.is_error:
+            raise RuntimeError(response.json().get("detail") or "千问选择提示词失败")
+        decision = response.json()
+        self.result["policy_task"] = decision.pop("task")
+        self.result["prompt"] = {**decision, "capture_ms": capture_ms,
+                                 "total_ms": round((time.monotonic() - start) * 1000)}
+
+    async def connect_at_table(self):
         self.result["stage"] = "navigation"
         await self.navigation.wait_for_table()
         self.result["stage"] = "handoff"
@@ -201,11 +212,31 @@ class GraspTask:
             self.result.update(connection_id=connection, start_session_id=session)
             if connected["robot"].get("phase") != "ready" or not session:
                 raise RuntimeError("连接后的机器人状态未就绪")
+        return connected
+
+    async def execute(self):
+        destination = self.config.get("delivery")
+        if destination:
+            self.result["stage"] = "delivery_endpoint"
+            await self.navigation.require_localized(destination["map_id"])
+            self.result["delivery"] = {**destination, "status": "pending"}
         if self.skip_grasp:
+            self.result.update(stage="standby", decision="skipped")
+            await self.check_standby()
+            connected = await self.connect_at_table()
             # Carry requires a new holding session even when no policy was started.
             self.result["stage"] = "hold_pose"
             hold_identity = self.confirm_hold(identity(connected), await self.command("stop"))
         else:
+            self.result["stage"] = "preload"
+            await self.prepare_model()
+            warmup = asyncio.create_task(self.warm_prompt())
+            try:
+                connected = await self.connect_at_table()
+                await self.select_prompt()
+            finally:
+                warmup.cancel()
+                await asyncio.gather(warmup, return_exceptions=True)
             hold_identity = await self.grasp_until_verified(connected)
         if hold_identity is None:
             if destination:
@@ -254,7 +285,7 @@ class GraspTask:
 
     async def grasp_once(self, owned, actions_before):
         try:
-            running = await self.command("start", model_id=self.model_id, task=self.config["policy_task"])
+            running = await self.command("start", model_id=self.model_id, task=self.result["policy_task"])
             await self.wait_for_attempt(running, owned, actions_before)
             self.result["stage"] = "hold"
             return await self.command("stop")

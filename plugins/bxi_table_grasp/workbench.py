@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from functools import partial
 import json
 import logging
 from pathlib import Path
@@ -15,6 +16,7 @@ from uuid import uuid4
 
 import httpx
 
+from .capture import prompt_images
 from .gripper import GripperClient
 from .navigation import BxiNavigation
 from .retreat import REVERSE_COMMAND, reverse_monitor, reverse_steps
@@ -338,7 +340,7 @@ class WorkbenchGrasp:
                 logging.warning("抓取任务 %s 的导航速度记录退出码为 %s", job.identifier, exit_code)
 
     def publish(self, result, robot=None):
-        fields = ("stage", "task_id", "target", "model_id", "model_source", "attempt", "decision", "reason", "error",
+        fields = ("stage", "task_id", "target", "model_id", "model_source", "policy_task", "attempt", "decision", "reason", "error",
                   "grasp_pose")
         payload = {field: result[field] for field in fields if field in result}
         delivery = result.get("delivery") or {}
@@ -365,7 +367,8 @@ class WorkbenchGrasp:
 
         async with httpx.AsyncClient(timeout=5, trust_env=False) as client:
             navigation = WorkbenchNavigation(client, self.adapter, config["bxi"], plan_id, self.gripper)
-            task = GraspTask(client, navigation, config, key, result, directory, capture=capture_on_robot, verifier=verifier)
+            task = GraspTask(client, navigation, config, key, result, directory, capture=capture_on_robot,
+                             capture_prompt=partial(prompt_images, self.adapter.ownership.node), verifier=verifier)
             execution = asyncio.create_task(task.execute())
             try:
                 while not execution.done():

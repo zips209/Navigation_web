@@ -1,6 +1,7 @@
-"""Read the first fresh dual-camera observation for a confirmed STOP via ROS."""
+"""Read fresh ROS camera images for prompt selection and post-STOP verification."""
 
 import argparse
+import asyncio
 import base64
 import io
 import json
@@ -32,6 +33,40 @@ def jpeg(msg):
     with io.BytesIO() as buffer:
         image.save(buffer, format="JPEG", quality=92)
         return base64.b64encode(buffer.getvalue()).decode("ascii")
+
+
+async def prompt_images(node, config):
+    """Use the running workbench executor for one fresh frame per camera."""
+    from rclpy.qos import qos_profile_sensor_data
+    from sensor_msgs.msg import Image
+
+    topics = config["camera_topics"]
+    cameras = {"head": topics["head"], "left": topics.get("left", "/hardware/left_wrist_camera/color/image_raw"),
+               "right": topics["right"]}
+    loop = asyncio.get_running_loop()
+    ready = asyncio.Event()
+    start = node.get_clock().now().nanoseconds
+    frames = {}
+    subscriptions = []
+
+    def receive(msg, name):
+        stamp = msg.header.stamp
+        if stamp.sec * 1_000_000_000 + stamp.nanosec >= start and name not in frames:
+            frames[name] = msg
+            if len(frames) == len(cameras):
+                loop.call_soon_threadsafe(ready.set)
+
+    try:
+        for name, topic in cameras.items():
+            subscriptions.append(node.create_subscription(
+                Image, topic, lambda msg, name=name: receive(msg, name), qos_profile_sensor_data))
+        await asyncio.wait_for(ready.wait(), config["camera_timeout_s"])
+    except asyncio.TimeoutError:
+        raise TimeoutError(f"提示词选择未收到相机新帧：{', '.join(cameras.keys() - frames.keys())}") from None
+    finally:
+        for subscription in subscriptions:
+            node.destroy_subscription(subscription)
+    return await asyncio.to_thread(lambda: {name: jpeg(frames[name]) for name in cameras})
 
 
 def grasp_pose(state, received_ns):
