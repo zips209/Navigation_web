@@ -227,6 +227,18 @@ with tempfile.TemporaryDirectory() as temp,sync_playwright() as p:
         a.refresh()
         a.receive({'type':'nav.pose','payload':{'x':2,'y':1,'yaw':0}})
         page.locator('#nav-demo-tab').click()
+        from types import SimpleNamespace
+        obstacle = dict(status=1, scan=dict(zone=[[.2,-.3],[.75,0],[.2,.3]], hits=[[.54,0.]],
+                                          nearby=[[.9,.2]], nearest=.54))
+        server.obstacles=SimpleNamespace(snapshot=lambda: obstacle)
+        page.wait_for_function("() => $('obstacle-state').textContent==='避障停车'")
+        assert page.locator('#obstacle-panel').is_visible()
+        assert '54 cm' in page.locator('#obstacle-range').inner_text()
+        assert page.evaluate("() => $('obstacle-view').getContext('2d').getImageData(114,58,1,1).data[0]===255")
+        obstacle['status']=0
+        page.wait_for_function("() => $('obstacle-state').textContent==='停车区内有障碍'")
+        obstacle.update(status=None,scan=None)
+        page.wait_for_function("() => $('obstacle-state').textContent==='等待激光'")
         launches=[]
         def simulate(job,config,plan_id):
             launches.append((config['scan_map_id'],config['skip_grasp'],plan_id))

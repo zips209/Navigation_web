@@ -58,6 +58,10 @@
         </svg>
         <b>加载一张地图</b>
       </div>
+      <div id="obstacle-panel">
+        <canvas id="obstacle-view" width="228" height="160" aria-label="机器人前方停车区俯视图"></canvas>
+        <div><b id="obstacle-state">等待激光</b><span id="obstacle-range"></span><small id="obstacle-feedback">导航反馈待更新</small></div>
+      </div>
       <div class="legend">
         <span class="legend-item"><span class="dot map-dot"></span>地图</span>
         <span class="legend-item"><span class="dot live-dot"></span>实时点云</span>

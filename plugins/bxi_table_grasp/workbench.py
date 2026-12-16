@@ -25,7 +25,7 @@ from .task import GraspTask
 NAVIGATION_VELOCITY_TOPICS = (
     REVERSE_COMMAND, "/cmd_vel", "/cmd_vel_safe", "/motion_commands",
     "/hardware/state_machine_info", "/bxi/control/ownership",
-    "/nav/odom", "/nav/obstacle_state", "/nav/status",
+    "/nav/odom", "/scan", "/nav/obstacle_state", "/nav/status",
 )
 
 

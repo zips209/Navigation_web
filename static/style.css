@@ -1839,6 +1839,23 @@ details.accordion > summary:hover {
 #demo-end-settings > summary::after { flex: none; border-width: 0 2px 2px 0; border-color: currentColor; }
 #demo-end-settings:focus-within, #demo-end-settings[open] { border-color: var(--line-focus); }
 #demo-tools > button { min-height: 44px; font-size: 14px; }
+#obstacle-panel { display: none; }
+.demo-view #obstacle-panel {
+  position: absolute; left: 14px; bottom: 132px; z-index: 12; pointer-events: none;
+  display: flex; align-items: center; gap: 10px; padding: 8px 14px 8px 8px;
+  border: 1px solid var(--line-strong); border-radius: 13px;
+  background: rgba(8, 14, 23, .94); box-shadow: var(--shadow-float);
+}
+#obstacle-view { width: 114px; height: 80px; }
+#obstacle-panel div { display: grid; min-width: 122px; gap: 5px; font-size: 12px; }
+#obstacle-state { font-size: 14px; color: var(--text-secondary); }
+#obstacle-panel[data-tone="hit"] #obstacle-state { color: #ffb35c; }
+#obstacle-panel[data-tone="stop"] #obstacle-state { color: #ff8383; }
+#obstacle-feedback { font-size: 11px; color: #b8cadc; }
+@media (max-width: 980px) {
+  .demo-view #obstacle-panel { left: 8px; bottom: 42px; padding: 5px 9px; gap: 5px; }
+  #obstacle-view { width: 86px; height: 60px; }
+}
 .demo-view #notice:not(.error),
 .demo-view #gesture,
 .demo-view #navigation-hint,

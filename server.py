@@ -17,6 +17,7 @@ class Server(ThreadingHTTPServer):
     daemon_threads=True
     def __init__(self,address,adapter):
         self.adapter=adapter
+        self.obstacles=None
         from plugins.bxi_table_grasp.workbench import WorkbenchGrasp
         self.grasp=WorkbenchGrasp(adapter,Path('/opt/bxi/config/grasp_web.json'))
         self.token=secrets.token_urlsafe(32)
@@ -57,9 +58,11 @@ class Handler(BaseHTTPRequestHandler):
                 snap=adapter.wait_motion(last_seq,timeout=0.5)
                 if snap is None:break
                 now=time.monotonic()
-                if snap['seq']!=last_seq:
+                if snap['seq']!=last_seq or self.server.obstacles:
                     wait=0.033-(now-last_sent)
                     if wait>0:time.sleep(wait);snap=adapter.motion_snapshot()
+                    if self.server.obstacles:
+                        snap['obstacles']=self.server.obstacles.snapshot()
                     payload=json.dumps(snap,ensure_ascii=False,allow_nan=False,separators=(',',':'))
                     self.wfile.write(f'data:{payload}\n\n'.encode())
                     self.wfile.flush()
@@ -170,6 +173,8 @@ def main():
     adapter.head_scan=HeadScan(adapter.ownership.node)
     adapter.start()
     server=Server((args.host,args.port),adapter)
+    from obstacles import ObstacleMonitor
+    server.obstacles=ObstacleMonitor.subscribe(adapter.ownership.node)
     try:server.serve_forever()
     finally:
         adapter.stop.set()

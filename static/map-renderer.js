@@ -463,11 +463,50 @@ const {draw, fit, setPoseTarget, unproject, hitAt, heightRange, heightColorCss} 
         demoView && demoEndpoint(),!!demoEndDraft]);
       const vizKey=JSON.stringify([viz.heightColor,viz.showMap,viz.showLive,viz.liveBoost,viz.showGrid,viz.showTrajectory,viz.showFootprint,viz.pointSize,hoverWorld?.x,hoverWorld?.y,poseDisplay?.x,poseDisplay?.y,poseDisplay?.yaw]);
       const scene=[w,h,ratio,view3d,camera.x,camera.y,camera.z,camera.scale,camera.angle,camera.tilt,
-        demoView,demoView && demoTask.showPlan && state?.demo_plan?.id,preview,mapPoints,livePoints,preview?'':statusGeometry,edits,vizKey,inspectedPoint];
+        demoView,demoView && obstacles,demoView && demoTask.showPlan && state?.demo_plan?.id,preview,mapPoints,livePoints,preview?'':statusGeometry,edits,vizKey,inspectedPoint];
       if(drawnScene&&scene.every((value,index)=>value===drawnScene[index]))return;
       drawFrame(w,h,ratio,preview,mapPoints,livePoints,multi);
       drawnScene=scene;
     });
+  }
+  function drawObstacles(project,pose){
+    const scan=obstacles?.scan, stopped=obstacles?.status===1;
+    const count=scan?.hits.length||0;
+    $('obstacle-panel').dataset.tone=stopped?'stop':count?'hit':'idle';
+    $('obstacle-state').textContent=stopped?'避障停车':!scan?'等待激光':count?'停车区内有障碍':'停车区内无点';
+    $('obstacle-range').textContent=count?'最近 '+Math.round(scan.nearest*100)+' cm · '+count+' 点':scan?'前方停车区 · 0 点':'暂无扫描数据';
+    $('obstacle-feedback').textContent=stopped?'导航已要求停车':obstacles?.status===0?'导航未要求停车':'暂无导航反馈';
+    const view=$('obstacle-view'), inset=view.getContext('2d');
+    inset.clearRect(0,0,view.width,view.height);
+    if(!scan)return;
+    const color=stopped||count?'#ff646e':'#6ac9ff';
+    function plot(context,xy,scale){
+      context.save();
+      context.beginPath();
+      scan.zone.forEach(([x,y],i)=>{
+        const p=xy(x,y);
+        if(i)context.lineTo(...p);else context.moveTo(...p);
+      });
+      context.closePath();
+      context.fillStyle=color+'24';context.fill();
+      context.strokeStyle=color;context.lineWidth=1.5*scale;context.stroke();
+      for(const [points,fill,radius] of [[scan.nearby,'#ffbb57',1.7],[scan.hits,'#ff535f',3.6]]){
+        context.fillStyle=fill;
+        for(const [x,y] of points){
+          const [px,py]=xy(x,y);
+          context.beginPath();context.arc(px,py,radius*scale,0,2*Math.PI);context.fill();
+        }
+      }
+      context.restore();
+    }
+    const scale=120/Math.max(...scan.zone.map(p=>p[0]));
+    plot(inset,(x,y)=>[114-y*scale,144-x*scale],2);
+    inset.fillStyle='#34d399';inset.beginPath();inset.moveTo(114,128);inset.lineTo(126,152);
+    inset.lineTo(114,147);inset.lineTo(102,152);inset.closePath();inset.fill();
+    if(pose && state.bridge && state.localized_map && state.ws_connected){
+      const c=Math.cos(pose.yaw),s=Math.sin(pose.yaw);
+      plot(ctx,(x,y)=>project([pose.x+x*c-y*s,pose.y+x*s+y*c,0]),1);
+    }
   }
   function drawFrame(w,h,ratio,preview,mapPoints,livePoints,multi){
     const pixelWidth=Math.round(w*ratio),pixelHeight=Math.round(h*ratio);
@@ -512,6 +551,7 @@ const {draw, fit, setPoseTarget, unproject, hitAt, heightRange, heightColorCss} 
       });
     }
     const renderPose=poseDisplay||state?.pose;
+    if(demoView)drawObstacles(project,renderPose);
     if(renderPose){
       const current=state.bridge&&(state.mode==='mapping'||!!state.localized_map);
       drawRobotFootprint(project,renderPose,current);

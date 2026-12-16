@@ -4,7 +4,7 @@ let state = null, token = '', busy = false, connected = false, cloud = {map:[],l
 let drag = null;
 let waypoints = [], selection = null, picking = null, view3d = false, follow = false;
 let libraryView = null, libraryCloud = null, selectionKind = null;
-let demoView = false;
+let demoView = false, obstacles = null;
 let localizationFeedback = null;
 let routeMap = null, loadedRouteId = null;
 let streamActive = false, cloudLoading = false;
@@ -234,11 +234,12 @@ function startMotionStream(){
   if(typeof EventSource!=='function')return;
   const es=new EventSource('/api/stream');
   es.onopen=()=>{streamActive=true;};
-  es.onerror=()=>{streamActive=false;};
+  es.onerror=()=>{streamActive=false;obstacles=null;draw();};
   es.onmessage=e=>{
     streamActive=true;
     if(!state)return;
     let data;try{data=JSON.parse(e.data);}catch(err){return;}
+    obstacles=data.obstacles;
     state.pose=data.pose;state.pose_age=data.pose_age;state.ws_connected=data.ws_connected;
     if(typeof data.estop_active==='boolean'&&state.estop_active!==data.estop_active){
       state.estop_active=data.estop_active;renderControls();
