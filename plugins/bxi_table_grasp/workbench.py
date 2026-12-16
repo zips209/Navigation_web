@@ -9,14 +9,13 @@ import logging
 from pathlib import Path
 import signal
 import subprocess
-import sys
 import threading
 import time
 from uuid import uuid4
 
 import httpx
 
-from .capture import prompt_images
+from .capture import prompt_images, wrist_frames
 from .gripper import GripperClient
 from .navigation import BxiNavigation
 from .retreat import REVERSE_COMMAND, reverse_monitor, reverse_steps
@@ -161,24 +160,6 @@ class WorkbenchNavigation(BxiNavigation):
 
     async def http_request(self, method, path, payload=None):
         return await asyncio.to_thread(self.adapter.api, method, path, payload)
-
-
-async def capture_on_robot(config, connection, session, stop_id):
-    timeout = config["camera_timeout_s"]
-    process = await asyncio.create_subprocess_exec(
-        sys.executable, str(Path(__file__).with_name("capture.py")), connection, session, str(stop_id), str(timeout),
-        config["camera_topics"]["head"], config["camera_topics"]["right"],
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-    try:
-        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout + 4)
-    finally:
-        if process.returncode is None:
-            process.kill()
-            await process.wait()
-    if process.returncode:
-        detail = stderr.decode(errors="replace").strip().splitlines()
-        raise RuntimeError(f"机器人取帧失败：{detail[-1] if detail else process.returncode}")
-    return json.loads(stdout)
 
 
 @dataclass
@@ -340,7 +321,7 @@ class WorkbenchGrasp:
 
     def publish(self, result, robot=None):
         fields = ("stage", "task_id", "target", "model_id", "model_source", "policy_task", "attempt", "decision", "reason", "error",
-                  "gripper_stopped", "gripper_stop_error")
+                  "gripper_stopped", "gripper_stop_error", "wrist", "occupied_count")
         payload = {field: result[field] for field in fields if field in result}
         delivery = result.get("delivery") or {}
         payload["delivery_status"] = delivery.get("status")
@@ -357,17 +338,11 @@ class WorkbenchGrasp:
     async def execute(self, job, config, plan_id, result, directory):
         key = Path(config["deployment_key_file"]).read_text().strip()
 
-        async def verifier(client, config, evidence):
-            response = await client.post(config["inference_url"].rstrip("/") + "/api/v1/grasp-verify",
-                                         headers={"X-Shared-Key": key}, timeout=config["qwen_timeout_s"] + 5,
-                                         json={"target": job.target, **{name: evidence[name]["jpeg"]
-                                                                       for name in ("head", "right")}})
-            return response.raise_for_status().json()
-
         async with httpx.AsyncClient(timeout=5, trust_env=False) as client:
             navigation = WorkbenchNavigation(client, self.adapter, config["bxi"], plan_id, self.gripper)
-            task = GraspTask(client, navigation, config, key, result, directory, capture=capture_on_robot,
-                             capture_prompt=partial(prompt_images, self.adapter.ownership.node), verifier=verifier)
+            task = GraspTask(client, navigation, config, key, result, directory,
+                             capture=partial(wrist_frames, self.adapter.ownership.node),
+                             capture_prompt=partial(prompt_images, self.adapter.ownership.node))
             execution = asyncio.create_task(task.execute())
             try:
                 while not execution.done():

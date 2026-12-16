@@ -52,6 +52,12 @@ def test_demo_stops_gripper_on_arrival_or_termination(tmp_path, outcome):
         if action == "status":
             return httpx.Response(200, json=state)
         payload = json.loads(request.content)
+        if action == "grasp-wrist":
+            assert state["running"] and payload == {"image": "YQ=="}
+            events.append("verify")
+            if outcome == "verify_error":
+                raise RuntimeError("验收服务中断")
+            return httpx.Response(200, json={"occupied": True})
         events.append(action)
         if action == "connect":
             state.update(connection="connected", connection_id="demo", robot=dict(phase="ready", session_id="0"))
@@ -70,16 +76,11 @@ def test_demo_stops_gripper_on_arrival_or_termination(tmp_path, outcome):
         state["recent_commands"] = [dict(request_id=len(events), command=action, status="succeeded")]
         return httpx.Response(200, json={"request_id": len(events)})
 
-    async def capture(config, connection, session, stop_id):
-        assert (connection, session, stop_id) == ("demo", "1", len(events))
-        events.append("capture")
-        return {name: {"jpeg": "YQ==", "stamp_ns": 1} for name in ("head", "right")}
-
-    async def verify(client, config, images):
-        events.append("verify")
-        if outcome == "verify_error":
-            raise RuntimeError("验收服务中断")
-        return {"decision": "success", "reason": "已夹持"}
+    async def capture(config, side):
+        assert side == "right"
+        for stamp in range(1, 4):
+            events.append("capture")
+            yield {"jpeg": "YQ==", "stamp_ns": stamp}
 
     class Gripper:
         async def stop_control(self, connection, timeout):
@@ -130,14 +131,14 @@ def test_demo_stops_gripper_on_arrival_or_termination(tmp_path, outcome):
                 raise RuntimeError("导航未到达")
 
     async def run():
-        config = dict(model_id="demo", policy_task="抓瓶子", attempt_timeout_s=1,
+        config = dict(model_id="demo", policy_task="抓瓶子", qwen_timeout_s=1, attempt_timeout_s=1,
                       robot_ip="localhost", bootstrap_port=8089, inference_url="http://localhost",
                       bxi={"deployment_timeout_s": 1}, operations_timeout_s=1,
                       delivery={"map_id": "demo", "goal": {"x": 2, "y": 3, "yaw": -.5}},
                       carry_preparation={"retreat_steps": 2})
         result = {"requests": {}, "policy_task": "抓瓶子"}
         async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
-            task = GraspTask(client, Navigation(), config, "test", result, tmp_path, capture=capture, verifier=verify)
+            task = GraspTask(client, Navigation(), config, "test", result, tmp_path, capture=capture)
             task.warm_prompt = AsyncMock()
             task.select_prompt = AsyncMock()
             if outcome == "arrived":
@@ -148,7 +149,8 @@ def test_demo_stops_gripper_on_arrival_or_termination(tmp_path, outcome):
                 with pytest.raises(error):
                     await task.execute()
                 assert result["stage"] != "complete"
-        expected = ["table", "handoff", "connect", "start", "stop", "capture", "verify"]
+        checks = 1 if outcome == "verify_error" else 3
+        expected = ["table", "handoff", "connect", "start"] + ["capture", "verify"] * checks + ["stop"]
         if outcome == "verify_error":
             assert events == expected + ["stop_control"]
             assert result["gripper_stopped"] and result["delivery"]["status"] == "skipped"

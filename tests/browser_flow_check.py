@@ -242,8 +242,9 @@ with tempfile.TemporaryDirectory() as temp,sync_playwright() as p:
         page.wait_for_function("() => $('table-grasp-phase').textContent==='正在前往桌前'")
         server.grasp.publish(dict(stage='prompt',task_id=task_id))
         page.wait_for_function("() => $('table-grasp-phase').textContent==='模型正在思考'")
-        server.grasp.publish(dict(stage='inference',task_id=task_id,policy_task='左手抓水瓶'))
+        server.grasp.publish(dict(stage='inference',task_id=task_id,policy_task='左手抓水瓶',wrist='left',occupied_count=2))
         page.wait_for_function("() => $('table-grasp-feedback').textContent==='左手抓水瓶'")
+        assert '左腕验收 2/3' in page.locator('#table-grasp-phase').inner_text()
         server.grasp.publish(dict(stage='complete',task_id=task_id,delivery={'status':'arrived'},gripper_stopped=True))
         with server.grasp.lock:
             server.grasp.job=None

@@ -1,22 +1,12 @@
-"""Read fresh ROS camera images for prompt selection and post-STOP verification."""
+"""Fresh ROS frames for prompt selection and concurrent wrist checks."""
 
-import argparse
 import asyncio
 import base64
 import io
-import json
-import os
-import shlex
-import subprocess
-import time
 
 
-def holding(state, connection, session, stop_id):
-    ack = state.get("last_command") or {}
-    return (state.get("active") is True and state.get("connected") is True
-            and state.get("connection_id") == connection and state.get("session_id") == session
-            and state.get("phase") == "holding"
-            and ack.get("request_id") == stop_id and ack.get("ok") is True)
+def wrist_topic(config, side):
+    return config["camera_topics"].get(side, f"/hardware/{side}_wrist_camera/color/image_raw")
 
 
 def jpeg(msg):
@@ -39,9 +29,8 @@ async def prompt_images(node, config):
     from rclpy.qos import qos_profile_sensor_data
     from sensor_msgs.msg import Image
 
-    topics = config["camera_topics"]
-    cameras = {"head": topics["head"], "left": topics.get("left", "/hardware/left_wrist_camera/color/image_raw"),
-               "right": topics["right"]}
+    cameras = {"head": config["camera_topics"]["head"], "left": wrist_topic(config, "left"),
+               "right": wrist_topic(config, "right")}
     loop = asyncio.get_running_loop()
     ready = asyncio.Event()
     start = node.get_clock().now().nanoseconds
@@ -68,67 +57,32 @@ async def prompt_images(node, config):
     return await asyncio.to_thread(lambda: {name: jpeg(frames[name]) for name in cameras})
 
 
-def take_snapshot(connection, session, stop_id, topics, timeout):
-    environment = subprocess.run(["systemctl", "show", "-p", "Environment", "--value",
-                                  "ros_elf_launch.service"], capture_output=True, text=True, timeout=2)
-    for entry in shlex.split(environment.stdout):
-        key, _, value = entry.partition("=")
-        if key in ("ROS_DOMAIN_ID", "RMW_IMPLEMENTATION", "ROS_LOCALHOST_ONLY", "CYCLONEDDS_URI"):
-            os.environ[key] = value
-    import rclpy
+async def wrist_frames(node, config, side):
+    """Keep only the latest frame while Qwen is busy."""
     from rclpy.qos import qos_profile_sensor_data
     from sensor_msgs.msg import Image
-    from std_msgs.msg import String
 
-    rclpy.init(args=[])
-    node = rclpy.create_node("bxi_table_grasp_snapshot")
-    frames = {}
-    confirmed_ns = None
-    changed = False
+    loop = asyncio.get_running_loop()
+    ready = asyncio.Event()
+    latest = None
+    last_stamp = node.get_clock().now().nanoseconds - 1
 
-    def control(msg):
-        nonlocal confirmed_ns, changed
-        state = json.loads(msg.data)
-        if holding(state, connection, session, stop_id):
-            if confirmed_ns is None:
-                confirmed_ns = node.get_clock().now().nanoseconds
-        elif confirmed_ns is not None:
-            changed = True
-
-    def camera(msg, name):
+    def receive(msg):
+        nonlocal latest
         stamp = msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
-        if confirmed_ns is not None and stamp >= confirmed_ns:
-            frames[name] = (stamp, msg)
+        if stamp > last_stamp and (latest is None or stamp > latest[0]):
+            latest = (stamp, msg)
+            if not ready.is_set():
+                loop.call_soon_threadsafe(ready.set)
 
+    subscription = node.create_subscription(Image, wrist_topic(config, side), receive, qos_profile_sensor_data)
     try:
-        node.create_subscription(String, "/model_deployment/control", control, 1)
-        for name, topic in topics.items():
-            node.create_subscription(Image, topic, lambda msg, name=name: camera(msg, name), qos_profile_sensor_data)
-        until = time.monotonic() + timeout
-        while time.monotonic() < until and rclpy.ok():
-            rclpy.spin_once(node, timeout_sec=0.1)
-            if changed:
-                raise RuntimeError("取帧期间机器人退出本次保持会话")
-            if len(frames) == 2:
-                return {name: {"stamp_ns": stamp, "jpeg": jpeg(msg)} for name, (stamp, msg) in frames.items()}
-        raise TimeoutError("未收到本次 STOP 对应的保持状态和两路新帧")
+        while True:
+            await asyncio.wait_for(ready.wait(), config["camera_timeout_s"])
+            ready.clear()
+            stamp, msg = latest
+            if stamp > last_stamp:
+                last_stamp = stamp
+                yield {"stamp_ns": stamp, "jpeg": await asyncio.to_thread(jpeg, msg)}
     finally:
-        node.destroy_node()
-        rclpy.shutdown()
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("connection")
-    parser.add_argument("session")
-    parser.add_argument("stop_id", type=int)
-    parser.add_argument("timeout", type=float)
-    parser.add_argument("head_topic")
-    parser.add_argument("right_topic")
-    args = parser.parse_args()
-    topics = {"head": args.head_topic, "right": args.right_topic}
-    print(json.dumps(take_snapshot(args.connection, args.session, args.stop_id, topics, args.timeout)))
-
-
-if __name__ == "__main__":
-    main()
+        node.destroy_subscription(subscription)

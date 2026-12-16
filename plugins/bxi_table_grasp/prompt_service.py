@@ -1,8 +1,27 @@
-"""Prompt selection for the 4090 table-grasp service."""
+"""Prompt selection and single-wrist checks for the 4090 table-grasp service."""
 
 import json
 
 import httpx
+
+
+async def wrist_occupied(client, config, image):
+    prompt = (
+        "这是夹爪腕部相机的一张图。只判断两根夹指内侧之间有没有物体。"
+        "有物体夹在两指之间返回 true。指间为空、物体仅在夹爪前方或背景中、看不清时返回 false。"
+        "无需识别物品种类或判断是否离桌。"
+    )
+    payload = {
+        "model": config["qwen_model"], "stream": False, "think": False,
+        "messages": [{"role": "user", "content": prompt, "images": [image]}],
+        "format": {"type": "object", "properties": {"occupied": {"type": "boolean"}},
+                   "required": ["occupied"], "additionalProperties": False},
+        "options": {"temperature": 0},
+    }
+    response = await client.post(config["ollama_url"].rstrip("/") + "/api/chat",
+                                 json=payload, timeout=config["qwen_timeout_s"])
+    data = response.raise_for_status().json()
+    return json.loads(data["message"]["content"])["occupied"] is True
 
 
 async def choose_prompt(client, config, spec, target, images):
@@ -44,6 +63,14 @@ def install_prompt_routes(app, service, config, authorize):
         head: str
         left: str
         right: str
+
+    class WristRequest(BaseModel):
+        image: str
+
+    @app.post("/api/v1/grasp-wrist")
+    async def check_wrist(body: WristRequest, x_shared_key: str = Header(default="")):
+        authorize(x_shared_key)
+        return {"occupied": await wrist_occupied(service.http, config, body.image)}
 
     @app.post("/api/v1/grasp-prompt/warmup")
     async def warmup(x_shared_key: str = Header(default="")):

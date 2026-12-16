@@ -2,23 +2,14 @@
 
 import asyncio
 import base64
-from contextlib import suppress
-import json
-from pathlib import Path
-import shlex
+from contextlib import aclosing, suppress
 import time
 
 import httpx
 
 
-DECISIONS = ("success", "failed", "uncertain")
+REQUIRED_POSITIVES = 3
 CARRY_STAGES = {"carry_return_to_start", "carry_retract_hands", "carry_lower_at_sides", "carry_level_head"}
-SCHEMA = {
-    "type": "object",
-    "properties": {"decision": {"enum": list(DECISIONS)}, "reason": {"type": "string"}},
-    "required": ["decision", "reason"],
-    "additionalProperties": False,
-}
 
 
 async def after(poll, predicate, timeout, waiting_for):
@@ -36,54 +27,15 @@ def identity(state):
     return state["connection_id"], state["robot"].get("session_id"), state["generation"]
 
 
-async def capture_cameras(config, connection, session, stop_id):
-    timeout = config["camera_timeout_s"]
-    command = shlex.join(["bash", "-c", 'source /opt/ros/humble/setup.bash && exec /usr/bin/python3 - "$@"',
-                          "table-grasp-snapshot", connection, session, str(stop_id), str(timeout),
-                          config["camera_topics"]["head"], config["camera_topics"]["right"]])
-    process = await asyncio.create_subprocess_exec(
-        "ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=5",
-        "--", config["ssh_host"], command, stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-    try:
-        source = Path(__file__).with_name("capture.py").read_bytes()
-        stdout, stderr = await asyncio.wait_for(process.communicate(source), timeout=timeout + 10)
-    finally:
-        if process.returncode is None:
-            with suppress(ProcessLookupError):
-                process.kill()
-            await process.wait()
-    if process.returncode:
-        detail = stderr.decode(errors="replace").strip().splitlines()
-        raise RuntimeError(f"机器人取帧失败：{detail[-1] if detail else process.returncode}")
-    return json.loads(stdout)
-
-
-async def judge(client, config, evidence):
-    prompt = (
-        "两张图是同一次抓取结束后的相机图像，顺序为头部、右腕。"
-        f"要抓取的目标物：{config['target']}。"
-        "仅在看到目标物确实被夹在两根夹指之间并且已脱离桌面时返回 success。"
-        "确认空夹、夹错物体、物体仍在桌面或已掉落时返回 failed。"
-        "被挡住、看不清目标或无法确认离桌时返回 uncertain。"
-        "只输出 JSON，包含 decision 和简短中文 reason。"
-    )
-    payload = {"model": config["qwen_model"], "messages": [{"role": "user", "content": prompt,
-               "images": [evidence[name]["jpeg"] for name in ("head", "right")]}],
-               "format": SCHEMA, "stream": False, "think": False, "options": {"temperature": 0}}
-    if "qwen_keep_alive" in config:
-        payload["keep_alive"] = config["qwen_keep_alive"]
-    response = await client.post(config["ollama_url"].rstrip("/") + "/api/chat", timeout=config["qwen_timeout_s"], json=payload)
-    result = json.loads(response.raise_for_status().json()["message"]["content"])
-    if (not isinstance(result, dict) or result.keys() != {"decision", "reason"}
-            or result["decision"] not in DECISIONS or not isinstance(result["reason"], str)):
-        raise ValueError("千问返回格式错误")
-    return result
+def grasp_wrist(task):
+    # Existing single-arm models use the right gripper and omit the hand in their tasks.
+    task = task.lower()
+    return "left" if any(word in task for word in ("left gripper", "left hand", "左手", "左夹爪", "左臂")) else "right"
 
 
 class GraspTask:
     def __init__(self, client, navigation, config, key, result, directory, *,
-                 capture=capture_cameras, verifier=judge, capture_prompt=None):
+                 capture=None, capture_prompt=None):
         self.client = client
         self.navigation = navigation
         self.config = config
@@ -94,7 +46,6 @@ class GraspTask:
         self.directory = directory
         self.capture = capture
         self.capture_prompt = capture_prompt
-        self.verifier = verifier
         self.robot_status = {}
         self.model_id = config["model_id"]
         self.skip_grasp = config.get("skip_grasp", False)
@@ -260,11 +211,12 @@ class GraspTask:
             finally:
                 warmup.cancel()
                 await asyncio.gather(warmup, return_exceptions=True)
-            hold_identity = await self.grasp_until_verified(connected)
-        if hold_identity is None:
-            if destination:
-                self.result["delivery"]["status"] = "skipped"
-            raise RuntimeError(f"抓取验收中断：{self.result['reason']}")
+            try:
+                hold_identity = await self.grasp_until_verified(connected)
+            except Exception:
+                if destination:
+                    self.result["delivery"]["status"] = "skipped"
+                raise
         if destination:
             await self.deliver(destination, hold_identity)
 
@@ -277,26 +229,28 @@ class GraspTask:
         return hold_identity
 
     async def grasp_until_verified(self, current):
+        side = grasp_wrist(self.result["policy_task"])
+        self.result["wrist"] = side
         attempt = 0
         while True:
             attempt += 1
-            self.result.pop("completion_trigger", None)
-            self.result.update(stage="inference", attempt=attempt)
+            self.result.update(stage="inference", attempt=attempt, occupied_count=0)
             owned = identity(current)
-            held = await self.grasp_once(owned, current["accepted_action_count"])
-            hold_identity = self.confirm_hold(owned, held)
-            current = await self.verify(hold_identity)
-            if current is None:
-                return None
-            if self.result["decision"] == "success":
+            current, frame = await self.grasp_once(owned, current["accepted_action_count"])
+            hold_identity = self.confirm_hold(owned, current)
+            if frame is not None:
+                path = self.directory / f"{side}.jpg"
+                path.write_bytes(base64.b64decode(frame["jpeg"], validate=True))
+                self.result.update(decision="success", completion_trigger="wrist_occupied",
+                                   evidence={side: {"file": path.name, "stamp_ns": frame["stamp_ns"]}})
                 return hold_identity
 
     async def grasp_once(self, owned, actions_before):
         try:
             running = await self.command("start", model_id=self.model_id, task=self.result["policy_task"])
-            await self.wait_for_attempt(running, owned, actions_before)
+            frame = await self.wait_for_attempt(running, owned, actions_before)
             self.result["stage"] = "hold"
-            return await self.command("stop")
+            return await self.command("stop"), frame
         except BaseException:
             # Reconcile a potentially delivered START on this exact connection and generation.
             try:
@@ -349,42 +303,38 @@ class GraspTask:
 
     async def wait_for_attempt(self, state, owned, actions_before):
         deadline = time.monotonic() + self.config["attempt_timeout_s"]
-        while True:
-            if identity(state) != owned or not state["running"]:
-                raise RuntimeError(f"本轮推理已中断：{state.get('last_error') or '会话改变'}")
-            signal = state.get("stable_grasp") or {}
-            if (signal.get("session_id") == owned[1] and signal.get("task_completed") is True
-                    and state["accepted_action_count"] > actions_before):
-                self.result["completion_trigger"] = "stable_grasp_signal"
-                return
-            if time.monotonic() >= deadline:
-                if state["accepted_action_count"] <= actions_before:
-                    raise RuntimeError("执行窗口结束，机器人未接受抓取动作")
-                self.result["completion_trigger"] = "attempt_elapsed"
-                return
-            await asyncio.sleep(0.15)
-            state = await self.status()
-
-    async def verify(self, owned):
+        checking = None
         try:
-            self.result["stage"] = "capture"
-            evidence = await self.capture(self.config, owned[0], owned[1], self.result["requests"]["stop"])
-            files = {}
-            for name in ("head", "right"):
-                frame = evidence[name]
-                path = self.directory / f"{name}.jpg"
-                path.write_bytes(base64.b64decode(frame["jpeg"], validate=True))
-                files[name] = {"file": path.name, "stamp_ns": frame["stamp_ns"]}
-            self.result["evidence"] = files
-            self.result["stage"] = "qwen"
-            verdict = await self.verifier(self.client, self.config, evidence)
-            if verdict["decision"] not in DECISIONS or not isinstance(verdict["reason"], str):
-                raise ValueError("千问返回格式错误")
-            state = await self.status()
-            if identity(state) != owned or state["robot"].get("phase") != "holding":
-                raise RuntimeError("验收期间机器人离开本轮保持状态")
-            self.result.update(decision=verdict["decision"], reason=verdict["reason"])
-            return state
-        except (OSError, asyncio.TimeoutError, ValueError, KeyError, TypeError, RuntimeError, httpx.HTTPError) as exc:
-            self.result.update(decision="uncertain", reason=str(exc))
-            return None
+            while True:
+                if identity(state) != owned or not state["running"]:
+                    raise RuntimeError(f"本轮推理已中断：{state.get('last_error') or '会话改变'}")
+                if checking is not None and checking.done():
+                    return checking.result()
+                if time.monotonic() >= deadline:
+                    if state["accepted_action_count"] <= actions_before:
+                        raise RuntimeError("执行窗口结束，机器人未接受抓取动作")
+                    return None
+                if checking is None and state["accepted_action_count"] > actions_before:
+                    checking = asyncio.create_task(self.verify_wrist())
+                if checking is None:
+                    await asyncio.sleep(0.15)
+                else:
+                    await asyncio.wait((checking,), timeout=0.15)
+                state = await self.status()
+        finally:
+            if checking is not None and not checking.done():
+                checking.cancel()
+                await asyncio.gather(checking, return_exceptions=True)
+
+    async def verify_wrist(self):
+        async with aclosing(self.capture(self.config, self.result["wrist"])) as frames:
+            async for frame in frames:
+                response = await self.client.post(
+                    self.api + "grasp-wrist", headers=self.headers, json={"image": frame["jpeg"]},
+                    timeout=self.config["qwen_timeout_s"] + 5)
+                occupied = response.raise_for_status().json()["occupied"]
+                count = self.result["occupied_count"] + 1 if occupied is True else 0
+                self.result["occupied_count"] = count
+                if count == REQUIRED_POSITIVES:
+                    return frame
+        raise RuntimeError("腕部相机画面中断")

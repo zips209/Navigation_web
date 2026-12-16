@@ -50,7 +50,7 @@ sudo systemctl disable --now bxi-navigation-web.service
 - 点击「开始演示」后，抓取服务使用本轮实际选定的模型。前往桌前时并行预热千问，连接部署端并确认就绪后，从头部、左腕、右腕各取一张新图。左腕话题默认是 `/hardware/left_wrist_camera/color/image_raw`，可用 `camera_topics.left` 指定。
 - 4090 从该模型的 `task_options` 取候选，只有默认提示词时使用 `task`。千问只返回编号，后端按编号取原文。同一任务的所有 `start` 复用此提示词，下一任务重新选择。任务目录的 `result.json` 保存 `policy_task` 和 `prompt`，其中 `capture_ms` 是取帧和编码耗时，`total_ms` 是取帧到获得选择的总耗时，`qwen_ms` 包含 `load_ms`。
 - 4090 端将 `plugins/bxi_table_grasp/prompt_service.py` 放在抓取服务的 `service.py` 旁。在 `service.py` 导入 `from .prompt_service import install_prompt_routes`，在 `create_table_grasp_app` 返回前调用 `install_prompt_routes(app, service, options, authorize)`，重启抓取服务即可注册 `POST /api/v1/grasp-prompt/warmup` 和 `POST /api/v1/grasp-prompt`。沿用原服务共享密钥和 Ollama 配置。
-- 进入模型部署状态后，通过 `GET /info` 核对 `table_grasp_carry` 和 `table_grasp_carry_sequence`。推理停止后通过 `/model_deployment/control` 确认本轮保持会话，采集头部和右腕新帧进行验收。任务不保存抓取姿态。
+- 进入模型部署状态后，通过 `GET /info` 核对 `table_grasp_carry` 和 `table_grasp_carry_sequence`。VLA 首个动作被接受后，后台只从选中手的腕部相机取新帧，未指定手的现有单臂模型使用右腕。每次用 `POST /api/v1/grasp-wrist` 发送一张图，千问只判断指间有无物体。判空或看不清时清零，连续三次有物体才停止推理并确认保持会话。原有 `attempt_timeout_s` 到期仍未成功时，复用本轮提示词重新尝试，计数从零开始。成功帧保存在任务目录的 `left.jpg` 或 `right.jpg`。
 - 验收成功后，收臂、切回正常步态、后退和导航重试期间持续保持夹持。确认到达终点或任务结束（包括取消和异常）时，向 `/bxi/gripper/stop_control` 发送本轮连接编号。控制器停止周期指令、退出夹爪电机模式，通过 `/bxi/gripper/status` 回复 `stopped`。此过程不发送打开指令，回执仅确认控制器已停发。
 - `start.sh` 向 ROS 包索引加入主控和 SLAM 的安装前缀。运动学读取 `bxi_example_py_elf3` 的 `data/urdf/elf3.urdf` 与 `data/mujoco_simulation/elf3.xml`。导航监控程序和配置从 `nav` 包定位。更新主控后要确认 URDF 已随包安装。
 

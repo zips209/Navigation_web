@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from plugins.bxi_table_grasp.prompt_service import choose_prompt
-from plugins.bxi_table_grasp.task import GraspTask
+from plugins.bxi_table_grasp.prompt_service import choose_prompt, wrist_occupied
+from plugins.bxi_table_grasp.task import GraspTask, grasp_wrist
 
 
 @pytest.mark.parametrize("choice", [1, -1, 2, True])
@@ -39,7 +39,7 @@ def test_prompt_is_an_exact_option_from_three_views(choice):
             asyncio.run(run())
 
 
-def test_demo_decides_once_per_run_and_reuses_task_on_retry(tmp_path):
+def test_demo_selects_once_and_needs_three_consecutive_wrist_hits_while_running(tmp_path):
     config = dict(model_id="default", follow_data_platform_model=True, policy_task="原始配置", target="水瓶",
                   robot_ip="robot", bootstrap_port=8089, inference_url="http://gpu",
                   qwen_timeout_s=1, attempt_timeout_s=1, bxi={"deployment_timeout_s": 1}, operations_timeout_s=1)
@@ -50,7 +50,9 @@ def test_demo_decides_once_per_run_and_reuses_task_on_retry(tmp_path):
                      running=False, generation=0, accepted_action_count=0, model_ready=True, loaded_model_id=model)
         warming = asyncio.Event()
         capture = AsyncMock(return_value=dict(head="H", left="L", right="R"))
-        verdicts = iter(["failed", "success"])
+        verdicts = iter([True, True, False, True, True, True])
+        checked = []
+        side = "left" if model == "dual" else "right"
 
         class Navigation:
             gripper = AsyncMock()
@@ -82,6 +84,11 @@ def test_demo_decides_once_per_run_and_reuses_task_on_retry(tmp_path):
                 assert body == dict(model_id=model, target="水瓶", head="H", left="L", right="R")
                 decisions.append(model)
                 return httpx.Response(200, json=dict(task=prompt, choice=1, qwen_ms=400, load_ms=5))
+            elif action == "grasp-wrist":
+                assert state["running"]
+                assert set(body) == {"image"}
+                checked.append(body["image"])
+                return httpx.Response(200, json={"occupied": next(verdicts)})
             elif action == "start":
                 starts.append((body["model_id"], body["task"]))
                 state.update(running=True, accepted_action_count=state["accepted_action_count"] + 1,
@@ -94,20 +101,105 @@ def test_demo_decides_once_per_run_and_reuses_task_on_retry(tmp_path):
             state["recent_commands"] = [dict(request_id=rid, command=action, status="succeeded")]
             return httpx.Response(202, json=dict(request_id=rid))
 
-        async def verify(*args):
-            return dict(decision=next(verdicts), reason="mock")
+        async def wrist_frames(config, wrist):
+            assert side == wrist
+            for stamp in range(1, 7):
+                yield dict(jpeg=f"YWJ{stamp}", stamp_ns=stamp)
 
         result = {"requests": {}}
-        frame = dict(jpeg="YWJj", stamp_ns=1)
         async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
             task = GraspTask(client, Navigation(), config, "test", result, tmp_path, capture_prompt=capture,
-                             capture=AsyncMock(return_value=dict(head=frame, right=frame)), verifier=verify)
+                             capture=wrist_frames)
             await asyncio.wait_for(task.execute(), 2)
         capture.assert_awaited_once_with(config)
-        assert result["policy_task"] == prompt and result["attempt"] == 2
+        assert checked == [f"YWJ{i}" for i in range(1, 7)]
+        assert result["occupied_count"] == 3 and result["decision"] == "success"
+        assert result["evidence"] == {side: {"file": side + ".jpg", "stamp_ns": 6}}
+        assert result["policy_task"] == prompt and result["attempt"] == 1
         assert result["prompt"]["qwen_ms"] == 400 and result["stage"] == "complete"
 
     asyncio.run(run("dual", "左手抓瓶子"))
     asyncio.run(run("single", "右手抓瓶子"))
-    assert starts == [("dual", "左手抓瓶子")] * 2 + [("single", "右手抓瓶子")] * 2
+    assert starts == [("dual", "左手抓瓶子")] + [("single", "右手抓瓶子")]
     assert decisions == ["dual", "single"] and config["policy_task"] == "原始配置"
+
+
+@pytest.mark.parametrize("task,side", [
+    ("Pick up the grape juice can with the left gripper.", "left"),
+    ("Pick up the Ganten water bottle with the right gripper.", "right"),
+    ("抓起物品", "right"),
+])
+def test_grasp_wrist(task, side):
+    assert grasp_wrist(task) == side
+
+
+def test_qwen_sees_only_one_wrist_and_returns_a_boolean():
+    def infer(request):
+        payload = json.loads(request.content)
+        message, = payload["messages"]
+        assert message["images"] == ["wrist"]
+        assert "夹指内侧之间有没有物体" in message["content"]
+        assert payload["format"]["properties"] == {"occupied": {"type": "boolean"}}
+        assert payload.get("keep_alive") != 0
+        return httpx.Response(200, json={"message": {"content": '{"occupied":true}'}})
+
+    async def run():
+        config = dict(qwen_model="qwen", ollama_url="http://local", qwen_timeout_s=1)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(infer)) as client:
+            assert await wrist_occupied(client, config, "wrist")
+
+    asyncio.run(run())
+
+
+def test_wrist_check_does_not_block_status_and_cancels_on_session_change(tmp_path):
+    async def run():
+        waiting, closed = asyncio.Event(), asyncio.Event()
+
+        async def frames(config, side):
+            try:
+                yield {"jpeg": "frame", "stamp_ns": 1}
+            finally:
+                closed.set()
+
+        async def reply(request):
+            if request.url.path.endswith("/grasp-wrist"):
+                waiting.set()
+                await asyncio.Event().wait()
+            assert waiting.is_set()
+            return httpx.Response(200, json={**state, "generation": 2})
+
+        state = dict(table_grasp_plugin=True, connection="connected", connection_id="a",
+                     robot={"session_id": "session"}, generation=1, running=True, model_ready=True,
+                     accepted_action_count=1)
+        config = dict(model_id="demo", inference_url="http://gpu", attempt_timeout_s=5, qwen_timeout_s=5)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+            task = GraspTask(client, None, config, "test", {"wrist": "right"}, tmp_path, capture=frames)
+            with pytest.raises(RuntimeError, match="会话改变"):
+                await asyncio.wait_for(task.wait_for_attempt(state, ("a", "session", 1), 0), 1)
+        assert closed.is_set()
+
+    asyncio.run(run())
+
+
+def test_retry_keeps_prompt_but_restarts_wrist_count(tmp_path):
+    async def run():
+        task = GraspTask(None, None, {"inference_url": "http://gpu", "model_id": "m"},
+                         "test", {"policy_task": "左手抓瓶子"}, tmp_path)
+        def state(generation):
+            return dict(connection_id="c", generation=generation, accepted_action_count=generation,
+                        robot=dict(session_id=str(generation), phase="holding"))
+
+        async def attempt(owned, actions_before):
+            assert task.result["occupied_count"] == 0 and task.result["wrist"] == "left"
+            assert task.result["policy_task"] == "左手抓瓶子"
+            if actions_before == 0:
+                task.result["occupied_count"] = 2
+                return state(1), None
+            task.result["occupied_count"] = 3
+            return state(2), {"jpeg": "YQ==", "stamp_ns": 4}
+
+        task.grasp_once = attempt
+        assert await task.grasp_until_verified(state(0)) == ("c", "2", 2)
+        assert task.result["attempt"] == 2
+
+    asyncio.run(run())
