@@ -11,17 +11,22 @@ from tools.motion_probe import Elf3Simulation, PREFIX
 
 def scene(reference=(), edge=1.):
     floor = [[x, y, 0.] for x in np.arange(-1., 2., .2) for y in np.arange(-1., 1., .2)]
-    top = [[edge, y, .75] for y in np.arange(-.35, .35, .03)]
+    top = [] if edge is None else [[edge, y, .75] for y in np.arange(-.35, .35, .03)]
     geometry = np.array([[1., -.4], [1.8, -.4], [1.8, .4], [1., .4], [1.4, 0.]])
     plan = dict(table=dict(height=.75), footprint=[[-.08, -.18], [.383, .18]])
     return TableScene(plan, geometry, np.array([*floor, *top, *reference]), np.zeros(2))
 
 
-def test_confirm_rim_before_driving():
-    with pytest.raises(RuntimeError, match="计划桌沿"):
-        scene(edge=1.12)
+@pytest.mark.parametrize("edge", [None, 1.12])
+def test_planned_outline_does_not_require_a_visible_or_matching_rim(edge):
+    table = scene(edge=edge)
+    assert table.outline[:, 0].min() == 1.
+    np.testing.assert_allclose(table.center, [1.4, 0.])
+
+
+def test_initial_corridor_check_without_visible_rim():
     with pytest.raises(RuntimeError, match="通道有障碍"):
-        scene(reference=[[.7, .1, .5]])
+        scene(reference=[[.7, .1, .5]], edge=None)
 
 
 @pytest.mark.parametrize("sign", [-1, 1])
@@ -99,8 +104,8 @@ def test_slow_initialization_discards_buffered_clouds_but_live_timeout_still_sto
         return table
 
     monkeypatch.setattr(approach, "TableScene", build)
-    # Initialization ends at 2430 ms. Even the queued 2400 ms frame must be skipped.
-    frames = iter([(1000, 1080), (2000, 2080), (2400, 2480), (2450, 2530),
+    # The first frame starts setup immediately. Discard the queued 2400 ms frame.
+    frames = iter([(2000, 2080), (2400, 2480), (2450, 2530),
                    (2500, 2580), (2550, 2630), (2550, 2751)])
 
     async def feed(delay):

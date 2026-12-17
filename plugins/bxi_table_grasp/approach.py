@@ -129,20 +129,15 @@ class TableScene:
         if self.floor is None:
             raise RuntimeError("靠桌前未识别到地面")
         xyz = self.above_ground(points)
-        inside = self.inside(xyz)
-        top = inside & (abs(xyz[:, 2] - self.height) <= .04)
         distance = imu_edge_distance(self.outline, position)
-        radii = np.linalg.norm(xyz[top, :2] - position, axis=1)
-        if len(radii) < 14 or abs(np.min(radii) - distance) > TOLERANCE:
-            raise RuntimeError("实时点云与计划桌沿不一致，请重新扫描")
-        # Check the planned corridor before turning, using all accumulated returns.
+        # Check the planned corridor before excluding any table returns.
         self.check_corridor(xyz, position, self.heading_error(position, 0.), distance)
         # Only objects already on this tabletop and its central support can
         # accompany the surface through the 2D monitor. Never exempt the volume.
         z = xyz[:, 2]
         on_top = (z > self.height + .04) & (z <= self.height + .25)
         post = (np.linalg.norm(xyz[:, :2] - self.center, axis=1) < .08) & (z < self.height)
-        self.reference = cKDTree(xyz[inside & (on_top | post)])
+        self.reference = cKDTree(xyz[self.inside(xyz) & (on_top | post)])
 
     def above_ground(self, points):
         xyz = points.copy()
@@ -176,7 +171,7 @@ class TableScene:
         xy = self.check_corridor(xyz, position, heading, distance)
         z = xyz[:, 2]
         inside = self.inside(xyz)
-        # Different viewpoints sample different parts of the confirmed plane.
+        # Different viewpoints sample different parts of the planned tabletop.
         # Off-plane returns still need a match in the stationary 3D reference.
         known = inside & (abs(z - self.height) <= .04)
         other = inside & ~known
@@ -223,8 +218,7 @@ async def approach_table(node, plan, check_control, result, timeout):
     scan = node.create_publisher(LaserScan, APPROACH_SCAN, 1)
     velocity = node.create_publisher(Twist, APPROACH_COMMAND, 1)
     scene = None
-    frames = deque()
-    result["approach_phase"] = "正在复核桌沿和通道"
+    result["approach_phase"] = "正在检查靠桌通道"
     deadline = time.monotonic() + timeout
     last = None
     try:
@@ -260,16 +254,11 @@ async def approach_table(node, plan, check_control, result, timeout):
             last = seconds
             grounded = feedback.grounded()
             if scene is None:
-                frames.append((seconds, xyz))
-                while len(frames) > 1 and seconds - frames[1][0] >= 1.:
-                    frames.popleft()
-                if seconds - frames[0][0] < 1. or not grounded:
+                if not grounded:
                     continue
                 # Freeze map -> odom at alignment. The rim can leave the lidar's
                 # vertical field of view on the last few steps.
                 geometry = target @ rotation(yaw(offset.rotation)).T + [offset.translation.x, offset.translation.y]
-                xyz = np.concatenate([points for _, points in frames])
-                frames.clear()
                 scene = TableScene(plan, geometry, xyz, position)
                 # Start the 200 ms watchdog here and reject frames captured during setup.
                 last = node.get_clock().now().nanoseconds / 1e9
