@@ -39,16 +39,22 @@ def test_prompt_is_an_exact_option_from_three_views(choice):
             asyncio.run(run())
 
 
-def test_demo_selects_once_and_needs_three_consecutive_wrist_hits_while_running(tmp_path):
+def test_demo_uses_resident_model_and_needs_three_consecutive_wrist_hits(tmp_path, monkeypatch):
     config = dict(model_id="default", follow_data_platform_model=True, policy_task="原始配置", target="水瓶",
-                  robot_ip="robot", bootstrap_port=8089, inference_url="http://gpu",
+                  robot_ip="elf3-49.local", bootstrap_port=8089, inference_url="http://gpu:8088",
                   qwen_timeout_s=1, attempt_timeout_s=1, bxi={"deployment_timeout_s": 1}, operations_timeout_s=1)
     starts, decisions = [], []
+    addresses = iter(["192.168.2.126", "192.168.2.127"])
+    def resolve(host):
+        assert host == "elf3-49.local"
+        return next(addresses)
+    monkeypatch.setattr("socket.gethostbyname", resolve)
 
     async def run(model, prompt):
         state = dict(table_grasp_plugin=True, shadow=False, connection="disconnected", robot={},
                      running=False, generation=0, accepted_action_count=0, model_ready=True, loaded_model_id=model)
-        warming = asyncio.Event()
+        ip = "192.168.2.126" if model == "dual" else "192.168.2.127"
+        events = []
         capture = AsyncMock(return_value=dict(head="H", left="L", right="R"))
         verdicts = iter([True, True, False, True, True, True])
         checked = []
@@ -58,7 +64,8 @@ def test_demo_selects_once_and_needs_three_consecutive_wrist_hits_while_running(
             gripper = AsyncMock()
 
             async def wait_for_table(self):
-                await asyncio.wait_for(warming.wait(), 1)
+                assert events == ["status"]
+                events.append("at_table")
 
             @asynccontextmanager
             async def handoff(self):
@@ -66,18 +73,17 @@ def test_demo_selects_once_and_needs_three_consecutive_wrist_hits_while_running(
 
         async def reply(request):
             action = request.url.path.split("/")[-1]
-            if action == "grasp-model":
-                return httpx.Response(200, json=dict(model_id=model, model_source="platform"))
-            if action == "warmup":
-                warming.set()
-                # Even a slow warmup response must not block navigation or START.
-                await asyncio.Event().wait()
+            events.append(action)
             if action == "info":
+                assert request.url.host == ip
                 return httpx.Response(200, json=dict(active=True, phase="ready", profile_spec={"state_names": []}))
+            assert request.url.port == 8088
             if action == "status":
                 return httpx.Response(200, json=state)
             body = json.loads(request.content)
             if action == "connect":
+                assert events == ["status", "at_table", "status", "info", "connect"]
+                assert body == {"robot_ip": ip, "bootstrap_port": 8089}
                 state.update(connection="connected", connection_id="id", robot=dict(phase="ready", session_id="0"))
             elif action == "grasp-prompt":
                 assert state["robot"]["phase"] == "ready"
@@ -112,6 +118,7 @@ def test_demo_selects_once_and_needs_three_consecutive_wrist_hits_while_running(
                              capture=wrist_frames)
             await asyncio.wait_for(task.execute(), 2)
         capture.assert_awaited_once_with(config)
+        assert result["model_id"] == model and result["model_source"] == "server"
         assert checked == [f"YWJ{i}" for i in range(1, 7)]
         assert result["occupied_count"] == 3 and result["decision"] == "success"
         assert result["evidence"] == {side: {"file": side + ".jpg", "stamp_ns": 6}}

@@ -1,7 +1,7 @@
 """Robot-local integration for the BXI navigation workbench."""
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from functools import partial
 import json
@@ -20,7 +20,7 @@ from .gripper import GripperClient
 from .navigation import BxiNavigation
 from .approach import approach_table
 from .retreat import APPROACH_COMMAND, APPROACH_SCAN, APPROACH_STATUS, REVERSE_COMMAND, motion_monitor, reverse_steps
-from .task import GraspTask
+from .task import GraspTask, inference_api, model_status
 
 
 NAVIGATION_VELOCITY_TOPICS = (
@@ -198,6 +198,7 @@ class Job:
     identifier: str
     target: str
     cancel: threading.Event
+    model_id: str | None
 
 
 class WorkbenchGrasp:
@@ -207,6 +208,8 @@ class WorkbenchGrasp:
         self.lock = threading.Lock()
         self.job = None
         self.progress = {"stage": "idle"}
+        self.model = dict(state="idle", message="请先进行演示初始化")
+        self.model_poll = None
         self.deployment = None
         if adapter.ownership:
             from rclpy.qos import QoSProfile
@@ -235,9 +238,74 @@ class WorkbenchGrasp:
             return "网页抓取配置尚未部署"
         return ""
 
+    def describe_model(self, client, config, headers, state, model):
+        with self.lock:
+            previous = self.model
+        same_model = previous.get("model_id") == model["model_id"]
+        if model["model_name"] == model["model_id"]:
+            if same_model:
+                model["model_name"] = previous["model_name"]
+            else:
+                # The catalogue only supplies a label. The status ID is authoritative.
+                with suppress(httpx.HTTPError, ValueError):
+                    models = client.get(inference_api(config) + "models", headers=headers).raise_for_status()
+                    for item in models.json():
+                        if item["model_id"] == model["model_id"] and item.get("display_name"):
+                            model["model_name"] = item["display_name"]
+                            break
+
+        # Older 8088 builds can report a resident model without the Demo routes.
+        if state.get("table_grasp_plugin") or (same_model and not previous["message"]):
+            return
+        schema = client.get(config["inference_url"].rstrip("/") + "/openapi.json")
+        if schema.is_success:
+            paths = schema.json()["paths"]
+            required = ["grasp-prompt", "grasp-wrist"]
+            if config.get("delivery"):
+                required.append("carry")
+            if any("/api/v1/" + route not in paths for route in required):
+                model["message"] = "推理服务器尚未提供完整的演示接口"
+
+    def refresh_model(self, client, config):
+        headers = {"X-Shared-Key": Path(config["deployment_key_file"]).read_text().strip()}
+        try:
+            response = client.get(inference_api(config) + "status", headers=headers)
+            state = response.raise_for_status().json()
+            model = model_status(state)
+            if model["state"] == "ready":
+                self.describe_model(client, config, headers, state, model)
+        except (httpx.HTTPError, ValueError):
+            model = dict(state="offline", message="无法连接推理服务器")
+        with self.lock:
+            self.model = model
+        return model
+
+    def initialize(self):
+        with self.lock:
+            self.model = dict(state="checking", message="正在连接推理服务器")
+            if self.model_poll is None:
+                self.model_poll = threading.Event()
+                threading.Thread(target=self.monitor_model, daemon=True).start()
+            self.model_poll.set()
+
+    def monitor_model(self):
+        with httpx.Client(timeout=3, trust_env=False) as client:
+            while not self.adapter.stop.is_set():
+                self.model_poll.wait(2)
+                self.model_poll.clear()
+                if self.adapter.stop.is_set():
+                    break
+                try:
+                    config = json.loads(self.config_path.read_text())
+                    self.refresh_model(client, config)
+                except (OSError, ValueError, KeyError):
+                    with self.lock:
+                        self.model = dict(state="offline", message="无法读取推理服务器配置")
+
     def snapshot(self):
         with self.lock:
-            result = {**self.progress, "active": self.job is not None, "unavailable": self.configuration_error()}
+            result = {**self.progress, "active": self.job is not None, "model": self.model,
+                      "unavailable": self.configuration_error() or self.model["message"]}
             deployment = self.deployment
         with self.adapter.lock:
             adapter = self.adapter
@@ -261,6 +329,13 @@ class WorkbenchGrasp:
             raise ValueError(blocker)
         config = json.loads(self.config_path.read_text())
         config["skip_grasp"] = skip_grasp
+        model_id = None
+        if not skip_grasp:
+            with httpx.Client(timeout=3, trust_env=False) as client:
+                model = self.refresh_model(client, config)
+            if model["message"]:
+                raise ValueError(model["message"])
+            model_id = model["model_id"]
         if preparation := config.get("carry_preparation"):
             steps = preparation.get("retreat_steps")
             if type(steps) is not int or steps <= 0:
@@ -290,7 +365,7 @@ class WorkbenchGrasp:
         with self.lock:
             if self.job is not None:
                 raise ValueError("已有抓取任务正在执行")
-            job = Job(uuid4().hex, target.strip(), threading.Event())
+            job = Job(uuid4().hex, target.strip(), threading.Event(), model_id)
             self.job = job
             self.progress = {"stage": "starting", "task_id": job.identifier, "target": job.target}
         threading.Thread(target=self.run, args=(job, config, plan_id), daemon=True).start()
@@ -306,6 +381,8 @@ class WorkbenchGrasp:
 
     def run(self, job, config, plan_id):
         result = {"stage": "starting", "task_id": job.identifier, "target": job.target, "requests": {}}
+        if job.model_id:
+            result.update(model_id=job.model_id, model_source="server")
         directory = self.adapter.data_root / "table-grasp" / job.identifier
         recording = None
         try:

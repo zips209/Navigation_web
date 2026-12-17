@@ -1,4 +1,9 @@
 #table-grasp-panel, #table-grasp-cancel { display: none; }
+#demo-model { overflow-wrap: anywhere; font-size: 13px; }
+#demo-model-name, #demo-model-message { margin-top: 4px; }
+#demo-model-name:empty, #demo-model-message:empty { display: none; }
+#demo-model-state { color: var(--mint); }
+#demo-model-message { color: var(--amber); }
 .demo-view .dock-actions { width: 100%; }
 .demo-view #table-grasp-cancel { display: inline-flex; }
 .demo-view #table-grasp-panel {

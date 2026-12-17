@@ -120,7 +120,10 @@ class Handler(BaseHTTPRequestHandler):
                     elif body['op']=='demo_navigate' and body.get('auto_grasp') is True:
                         self.server.grasp.start(body)
                         result=a.snapshot()
-                    else:result=a.command(body['op'],body)
+                    else:
+                        if body['op']=='select_map' and body.get('demo_init') is True:
+                            self.server.grasp.initialize()
+                        result=a.command(body['op'],body)
                 elif path=='/api/table-grasp':
                     body=json.loads(self.rfile.read(length))
                     if body['action']=='start_demo':

@@ -1,7 +1,7 @@
 'use strict';
 const demoTask = (() => {
-  const phases = {idle:'待开始',starting:'正在准备演示',scanning:'正在扫描小桌',delivery_endpoint:'核对搬运终点',preload:'加载抓取模型',
-    standby:'检查部署服务',hold_pose:'保持当前姿态',
+  const phases = {idle:'待开始',starting:'正在准备演示',scanning:'正在扫描小桌',delivery_endpoint:'核对搬运终点',
+    standby:'检查推理服务器',hold_pose:'保持当前姿态',
     navigation:'正在前往桌前',table_approach:'已对齐，正在接近小桌',handoff:'已到桌前，正在切换部署姿态',connect:'正在连接机器人',
     prompt:'模型正在思考',inference:'正在推理抓取',
     hold:'正在停止并保持夹持',
@@ -20,6 +20,11 @@ const demoTask = (() => {
 
   function update(task) {
     latest = task;
+    const model = task.model;
+    $('demo-model-state').textContent = model?.state === 'ready' ? '模型已就绪' :
+      ['unloaded','loading'].includes(model?.state) ? '已连接' : '';
+    $('demo-model-name').textContent = model?.model_name || '';
+    $('demo-model-message').textContent = task.unavailable || '';
     if (task.active) currentId = task.task_id;
     renderDemoControls();
   }
@@ -29,7 +34,7 @@ const demoTask = (() => {
     if (pending) return [task.active ? '正在结束演示' : '正在启动演示'];
     if (error) return ['操作失败', error, 'error'];
     if (!online) return ['正在连接演示服务'];
-    if (task.unavailable) return ['演示服务不可用', task.unavailable, 'error'];
+    if (!task.active && task.unavailable) return [task.unavailable];
     if (!task.active && (!currentId || task.task_id !== currentId)) return null;
     const phase = phases[task.stage] || '正在执行演示';
     if (task.gripper_stop_error) return ['夹爪停止未确认', task.gripper_stop_error, 'error'];
@@ -89,6 +94,9 @@ const demoTask = (() => {
   };
   stream.onerror = () => {
     online = false;
+    $('demo-model-state').textContent = '';
+    $('demo-model-name').textContent = '';
+    $('demo-model-message').textContent = '正在连接演示服务';
     renderDemoControls();
   };
   return {

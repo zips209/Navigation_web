@@ -1,8 +1,9 @@
-"""Run a single navigation-to-grasp task against the isolated ELF3 service."""
+"""Run a navigation-to-grasp task using the inference server's resident model."""
 
 import asyncio
 import base64
-from contextlib import aclosing, suppress
+from contextlib import aclosing
+import socket
 import time
 
 import httpx
@@ -10,6 +11,20 @@ import httpx
 
 REQUIRED_POSITIVES = 3
 CARRY_STAGES = {"carry_return_to_start", "carry_retract_hands", "carry_lower_at_sides", "carry_level_head"}
+
+
+def inference_api(config):
+    return config["inference_url"].rstrip("/") + "/api/v1/"
+
+
+def model_status(state):
+    if state.get("model_loading") or (state.get("model_busy") and not state.get("model_ready")):
+        return dict(state="loading", message="服务器正在加载模型")
+    model_id = state.get("loaded_model_id")
+    if not state.get("model_ready") or not model_id:
+        return dict(state="unloaded", message="请于服务器端加载模型")
+    name = state.get("loaded_model_name") or state.get("model_name") or model_id
+    return dict(state="ready", model_id=model_id, model_name=name, message="")
 
 
 async def after(poll, predicate, timeout, waiting_for):
@@ -40,22 +55,22 @@ class GraspTask:
         self.navigation = navigation
         self.config = config
         self.headers = {"X-Shared-Key": key}
-        endpoint = config.get("inference_url") or f"http://127.0.0.1:{config['ports']['api']}"
-        self.api = endpoint.rstrip("/") + "/api/v1/"
+        self.api = inference_api(config)
         self.result = result
         self.directory = directory
         self.capture = capture
         self.capture_prompt = capture_prompt
         self.robot_status = {}
-        self.model_id = config["model_id"]
+        self.model_id = result.get("model_id")
         self.skip_grasp = config.get("skip_grasp", False)
 
     async def status(self):
-        response = await self.client.get(self.api + "status", headers=self.headers)
-        state = response.raise_for_status().json()
-        if state.get("table_grasp_plugin") is not True:
-            raise RuntimeError("当前端口没有运行桌面抓取插件服务")
-        self.robot_status = {"connection": state["connection"], "phase": state["robot"].get("phase"),
+        try:
+            response = await self.client.get(self.api + "status", headers=self.headers)
+            state = response.raise_for_status().json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise RuntimeError("无法连接推理服务器") from exc
+        self.robot_status = {"connection": state["connection"], "phase": (state["robot"] or {}).get("phase"),
                              "running": state["running"], "model_ready": state["model_ready"]}
         return state
 
@@ -79,31 +94,25 @@ class GraspTask:
 
         return await after(self.status, finished, self.config["operations_timeout_s"], f"{action} 回执")
 
-    async def prepare_model(self):
-        if self.config.get("follow_data_platform_model", False):
-            response = await self.client.get(self.api + "grasp-model", headers=self.headers)
-            if response.is_error:
-                raise RuntimeError(response.json().get("detail") or "无法读取数据平台的模型选择")
-            selected = response.json()
-            self.model_id = selected["model_id"]
-            self.result["model_source"] = selected["model_source"]
-        self.result["model_id"] = self.model_id
-        state = await self.check_standby()
-        if state["loaded_model_id"] and state["loaded_model_id"] != self.model_id:
-            state = await self.command("unload")
-        if state["loaded_model_id"] != self.model_id:
-            state = await self.command("load", model_id=self.model_id)
-        if not state["model_ready"] or state["loaded_model_id"] != self.model_id:
-            raise RuntimeError("指定抓取模型未就绪")
+    def check_model(self, state):
+        model = model_status(state)
+        if model["state"] != "ready":
+            raise RuntimeError(model["message"])
+        if self.model_id is not None and self.model_id != model["model_id"]:
+            raise RuntimeError("服务器模型已切换，请重新开始演示")
+        self.model_id = model["model_id"]
+        self.result.update(model_id=self.model_id, model_source="server")
 
     async def check_standby(self):
         state = await self.status()
+        if not self.skip_grasp:
+            self.check_model(state)
         if state["shadow"] or state["connection"] != "disconnected" or state["running"]:
-            raise RuntimeError("桌面抓取插件服务需处于未连接的真机待机状态")
+            raise RuntimeError("推理服务器需处于未连接的真机待机状态")
         return state
 
-    async def wait_for_bootstrap(self):
-        url = f"http://{self.config['robot_ip']}:{self.config['bootstrap_port']}/info"
+    async def wait_for_bootstrap(self, robot_ip):
+        url = f"http://{robot_ip}:{self.config['bootstrap_port']}/info"
 
         async def info():
             try:
@@ -125,12 +134,6 @@ class GraspTask:
 
         await after(info, ready, self.config["bxi"]["deployment_timeout_s"], "机器人部署复位")
 
-    async def warm_prompt(self):
-        # Loading Qwen can overlap navigation. Only the actual choice is required.
-        with suppress(httpx.HTTPError):
-            await self.client.post(self.api + "grasp-prompt/warmup", headers=self.headers,
-                                   timeout=self.config["qwen_timeout_s"])
-
     async def select_prompt(self):
         self.result["stage"] = "prompt"
         start = time.monotonic()
@@ -149,11 +152,13 @@ class GraspTask:
     async def connect_at_table(self):
         self.result["stage"] = "navigation"
         await self.navigation.wait_for_table()
+        await self.check_standby()
+        robot_ip = await asyncio.to_thread(socket.gethostbyname, self.config["robot_ip"])
         self.result["stage"] = "handoff"
         async with self.navigation.handoff():
-            await self.wait_for_bootstrap()
+            await self.wait_for_bootstrap(robot_ip)
             self.result["stage"] = "connect"
-            payload = {"robot_ip": self.config["robot_ip"], "bootstrap_port": self.config["bootstrap_port"]}
+            payload = {"robot_ip": robot_ip, "bootstrap_port": self.config["bootstrap_port"]}
             if self.config.get("head_capture_size") is not None:
                 payload["head_capture_size"] = self.config["head_capture_size"]
             # A canceled CONNECT may still take effect. Resolve its owner before cleanup.
@@ -194,23 +199,17 @@ class GraspTask:
             self.result["stage"] = "delivery_endpoint"
             await self.navigation.require_localized(destination["map_id"])
             self.result["delivery"] = {**destination, "status": "pending"}
+        self.result["stage"] = "standby"
+        await self.check_standby()
+        connected = await self.connect_at_table()
         if self.skip_grasp:
-            self.result.update(stage="standby", decision="skipped")
-            await self.check_standby()
-            connected = await self.connect_at_table()
+            self.result["decision"] = "skipped"
             # Carry requires a new holding session even when no policy was started.
             self.result["stage"] = "hold_pose"
             hold_identity = self.confirm_hold(identity(connected), await self.command("stop"))
         else:
-            self.result["stage"] = "preload"
-            await self.prepare_model()
-            warmup = asyncio.create_task(self.warm_prompt())
-            try:
-                connected = await self.connect_at_table()
-                await self.select_prompt()
-            finally:
-                warmup.cancel()
-                await asyncio.gather(warmup, return_exceptions=True)
+            self.check_model(connected)
+            await self.select_prompt()
             try:
                 hold_identity = await self.grasp_until_verified(connected)
             except Exception:
@@ -246,6 +245,7 @@ class GraspTask:
                 return hold_identity
 
     async def grasp_once(self, owned, actions_before):
+        self.check_model(await self.status())
         try:
             running = await self.command("start", model_id=self.model_id, task=self.result["policy_task"])
             frame = await self.wait_for_attempt(running, owned, actions_before)

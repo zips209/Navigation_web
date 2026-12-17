@@ -2,14 +2,130 @@
 import asyncio
 from contextlib import asynccontextmanager
 import json
+import threading
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
 
 from plugins.bxi_table_grasp.gripper import GripperClient
 from plugins.bxi_table_grasp.task import GraspTask
+from plugins.bxi_table_grasp.workbench import WorkbenchGrasp
+
+
+def test_demo_initialization_only_polls_status_and_recovers(tmp_path, monkeypatch):
+    key = tmp_path / "key"
+    key.write_text("test")
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(dict(inference_url="http://gpu:8088", deployment_key_file=str(key))))
+    adapter = SimpleNamespace(ownership=None, stop=threading.Event())
+    calls = []
+
+    def reply(request):
+        calls.append((request.method, str(request.url)))
+        if len(calls) == 1:
+            raise httpx.ConnectError("offline")
+        assert grasp.model["state"] == "offline"
+        adapter.stop.set()
+        return httpx.Response(200, json=dict(table_grasp_plugin=True, model_ready=True,
+                                            loaded_model_id="demo", loaded_model_name="抓取模型"))
+
+    client = httpx.Client(transport=httpx.MockTransport(reply))
+    factory = Mock(return_value=client)
+    monkeypatch.setattr(httpx, "Client", factory)
+    grasp = WorkbenchGrasp(adapter, path)
+    factory.assert_not_called()
+    assert grasp.model["state"] == "idle"
+    finished = threading.Event()
+    monitor = grasp.monitor_model
+
+    def run():
+        monitor()
+        finished.set()
+
+    grasp.monitor_model = run
+    grasp.initialize()
+    assert finished.wait(5)
+    factory.assert_called_once()
+    assert calls == [("GET", "http://gpu:8088/api/v1/status")] * 2
+    assert grasp.model["model_name"] == "抓取模型" and not grasp.model["message"]
+
+
+@pytest.mark.parametrize("response, expected", [
+    (None, "无法连接推理服务器"),
+    ({"model_ready": False, "model_id": "old"}, "请于服务器端加载模型"),
+    ({"model_ready": False, "model_busy": True}, "服务器正在加载模型"),
+])
+def test_start_rechecks_resident_model_before_any_scan(tmp_path, monkeypatch, response, expected):
+    key = tmp_path / "key"
+    key.write_text("test")
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(dict(inference_url="http://gpu:8088", deployment_key_file=str(key))))
+    adapter = SimpleNamespace(ownership=None, command=Mock())
+    grasp = WorkbenchGrasp(adapter, path)
+    grasp.model = dict(state="ready", model_id="old", model_name="old", message="")
+
+    def reply(request):
+        assert request.method == "GET" and str(request.url) == "http://gpu:8088/api/v1/status"
+        assert request.headers["X-Shared-Key"] == "test"
+        if response is None:
+            raise httpx.ConnectError("offline")
+        return httpx.Response(200, json=response)
+
+    client = httpx.Client(transport=httpx.MockTransport(reply))
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: client)
+    with pytest.raises(ValueError, match=expected):
+        grasp.start({"map_id": "m"}, scan=True)
+    assert grasp.model["message"] == expected and "model_id" not in grasp.model
+    adapter.command.assert_not_called()
+    assert grasp.job is None
+
+
+def test_unified_service_reports_resident_display_name_and_demo_routes(tmp_path):
+    key = tmp_path / "key"
+    key.write_text("test")
+    config = dict(inference_url="http://gpu:8088", deployment_key_file=str(key), delivery=True)
+    grasp = WorkbenchGrasp(SimpleNamespace(ownership=None), tmp_path / "config.json")
+    paths = {}
+
+    def reply(request):
+        assert request.method == "GET" and request.url.port == 8088
+        if request.url.path == "/openapi.json":
+            return httpx.Response(200, json={"paths": paths})
+        assert request.headers["X-Shared-Key"] == "test"
+        if request.url.path == "/api/v1/models":
+            return httpx.Response(200, json=[dict(model_id="old", display_name="旧模型"),
+                                           dict(model_id="resident", display_name="双臂抓取")])
+        assert request.url.path == "/api/v1/status"
+        return httpx.Response(200, json=dict(model_ready=True, loaded_model_id="resident", model_id="old"))
+
+    with httpx.Client(transport=httpx.MockTransport(reply)) as client:
+        model = grasp.refresh_model(client, config)
+        assert model["model_name"] == "双臂抓取" and "演示接口" in model["message"]
+        for route in ("grasp-prompt", "grasp-wrist", "carry"):
+            paths["/api/v1/" + route] = {"post": {}}
+        assert grasp.refresh_model(client, config) == dict(
+            state="ready", model_id="resident", model_name="双臂抓取", message="")
+
+
+def test_model_change_during_navigation_prevents_control_handoff(tmp_path):
+    async def run():
+        nav = SimpleNamespace(wait_for_table=AsyncMock(), handoff=Mock())
+        models = iter(["a", "b"])
+        def reply(request):
+            assert request.method == "GET" and request.url.path == "/api/v1/status"
+            return httpx.Response(200, json=dict(model_ready=True, loaded_model_id=next(models),
+                                                 shadow=False, running=False, connection="disconnected", robot={}))
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+            task = GraspTask(client, nav, {"inference_url": "http://gpu:8088"}, "key", {}, tmp_path)
+            with pytest.raises(RuntimeError, match="模型已切换"):
+                await task.execute()
+        nav.wait_for_table.assert_awaited_once()
+        nav.handoff.assert_not_called()
+
+    asyncio.run(run())
 
 
 def task_for(tmp_path, info):
@@ -32,7 +148,7 @@ def test_carry_requires_live_capabilities(tmp_path, carry, reason):
     async def check():
         async with task.client:
             with pytest.raises(RuntimeError, match=reason):
-                await task.wait_for_bootstrap()
+                await task.wait_for_bootstrap("127.0.0.1")
 
     asyncio.run(check())
 
@@ -139,7 +255,6 @@ def test_demo_stops_gripper_on_arrival_or_termination(tmp_path, outcome):
         result = {"requests": {}, "policy_task": "抓瓶子"}
         async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
             task = GraspTask(client, Navigation(), config, "test", result, tmp_path, capture=capture)
-            task.warm_prompt = AsyncMock()
             task.select_prompt = AsyncMock()
             if outcome == "arrived":
                 await task.execute()

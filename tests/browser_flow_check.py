@@ -100,7 +100,7 @@ with tempfile.TemporaryDirectory() as temp,sync_playwright() as p:
         # The endpoint is local to this map. Editing it never calls the robot.
         assert page.locator('#demo-end-settings').is_hidden()
         page.locator('#nav-demo-tab').click()
-        assert page.locator('#demo-map + .demo-field-label + #demo-end-settings + #demo-load + #demo-go').is_visible()
+        assert page.locator('#demo-map + .demo-field-label + #demo-end-settings + #demo-load + #demo-model + #demo-go').is_visible()
         assert page.locator('#demo-end-settings').bounding_box()['height']==page.locator('#demo-map').bounding_box()['height']
         page.locator('#demo-end-settings summary').click()
         assert page.locator('#demo-end-current').is_disabled()
@@ -168,16 +168,23 @@ with tempfile.TemporaryDirectory() as temp,sync_playwright() as p:
         scans=[]
         a.head_scan=SimpleNamespace(sweep=lambda *args,**kwargs: scans.append('sweep'))
         page.locator('#nav-demo-tab').click()
-        assert page.locator('#control-drawer button:visible').all_text_contents()==['加载地图并定位','开始演示']
+        assert page.locator('#control-drawer button:visible').all_text_contents()==['演示初始化','开始演示']
+        assert server.grasp.model_poll is None
+        assert page.locator('#demo-model-message').inner_text()=='请先进行演示初始化'
+        server.grasp.refresh_model=lambda client, config: server.grasp.model
         page.locator('#demo-map').select_option('other')
         page.locator('#demo-load').click()
         page.wait_for_function("() => !busy && state.runtime.active_map_id==='other'")
         assert ('POST','/api/v1/maps/other/activate',{}) in robot.calls
+        page.wait_for_function("() => $('demo-model-message').textContent==='正在连接推理服务器'")
+        monitor = server.grasp.model_poll
+        assert monitor is not None
         assert page.locator('#demo-go').is_disabled()
         page.locator('#demo-map').select_option('m')
         page.locator('#demo-load').click()
         page.wait_for_function("() => !!demoSweep && state.mode==='localizing'")
         assert page.evaluate("() => demoSweep.at-performance.now()>8000")
+        assert server.grasp.model_poll is monitor
         assert not scans
         a.receive_gait({'current':{'name':'com.bxi.basic_actions/normal'}})
         page.evaluate("() => {demoSweep.at=0;checkDemoLocalization();}")
@@ -244,7 +251,17 @@ with tempfile.TemporaryDirectory() as temp,sync_playwright() as p:
             launches.append((config['scan_map_id'],config['skip_grasp'],plan_id))
             server.grasp.publish(dict(stage='scanning',task_id=job.identifier))
         server.grasp.run=simulate
+        for status, message in [('offline','无法连接推理服务器'),('unloaded','请于服务器端加载模型'),
+                                ('loading','服务器正在加载模型')]:
+            with server.grasp.lock:
+                server.grasp.model = dict(state=status, message=message)
+            page.wait_for_function("text => $('demo-model-message').textContent === text", arg=message)
+            assert page.locator('#demo-go').is_disabled()
+            assert page.locator('#demo-load').is_enabled()
+        with server.grasp.lock:
+            server.grasp.model = dict(state='ready',model_id='demo',model_name='双臂抓取',message='')
         page.wait_for_function("() => !$('demo-go').disabled")
+        assert page.locator('#demo-model-name').inner_text()=='双臂抓取'
         page.locator('#demo-go').click()
         page.wait_for_function("() => $('table-grasp-phase').textContent==='正在扫描小桌'")
         assert launches==[('m',False,None)] and page.locator('#demo-go').is_disabled()
@@ -310,4 +327,4 @@ with tempfile.TemporaryDirectory() as temp,sync_playwright() as p:
         result={'flows':['mapping start/save','map activation','initial pose','demo endpoint from pose and arrow','route save','single navigate/pause/resume/cancel','multi navigate/pause/resume/stop','stop services from topbar','demo localization sweep and manual pose','one-click demo and live task status'],'errors':errors,'robot':'isolated mock'}
         (Path(__file__).resolve().parents[1]/'validation'/'browser-flow.json').write_text(json.dumps(result,ensure_ascii=False,indent=2))
         print(json.dumps(result,ensure_ascii=False))
-    finally:browser.close();server.shutdown();server.server_close()
+    finally:a.stop.set();browser.close();server.shutdown();server.server_close()

@@ -71,7 +71,7 @@ function demoStatus(map,loaded,localized){
   if(demoTask.active || demoTask.pending)return task;
   if(busy?.op==='select_map' || state.operation==='select_map')return ['正在加载地图',map?.name];
   if(!map?.available)return ['暂无可用地图'];
-  if(!loaded)return ['等待加载地图',map.name];
+  if(!loaded)return ['等待演示初始化',map.name];
   if(!localized){
     if(state.operation==='demo_localize_scan')return ['正在转头补扫','完成后自动回正'];
     if(state.error && !needsRelocalization())return ['定位未成功',state.error,'error'];
@@ -112,7 +112,7 @@ on('demo-load',async()=>{
   const id=$('demo-map').value;
   demoSweep=null;
   demoTask.reset();
-  if(await command('select_map',{id})){
+  if(await command('select_map',{id,demo_init:true})){
     if(demoView && !state.localized_map){
       demoSweep={mapId:id,transition:state.runtime.transition_id,at:performance.now()+10000};
     }
