@@ -219,60 +219,91 @@ def test_latency_changes_braking_and_zero_latches_until_stable_landing():
     assert late.done
 
 
-@pytest.mark.parametrize("distance, warning", [(.19, True), (.20, False), (.35, False), (.351, True), (.41, True)])
-def test_stop_outside_range_warns_and_finishes(monkeypatch, approach_io, distance, warning):
+@pytest.mark.parametrize("distance, warning", [(.19, True), (.20, False), (.35, False)])
+def test_stop_in_range_or_too_near_finishes_without_advancing(monkeypatch, approach_io, distance, warning):
     io = approach_io
-    monkeypatch.setattr("plugins.bxi_table_grasp.approach.imu_edge_distance",
-                        lambda *_: .30 if io.now < 1200 else distance)
-    io.run((stamp, stamp + 30) for stamp in range(1000, 4500, 50))
-    speeds = [c.args[0].linear.x for c in io.velocity.publish.call_args_list]
-    if distance > .35:
-        assert 16 <= speeds.count(.28) <= 18
-        assert io.now >= 3500
-    else:
-        assert not any(speeds)
+    monkeypatch.setattr("plugins.bxi_table_grasp.approach.imu_edge_distance", lambda *_: distance)
+    io.run((stamp, stamp + 30) for stamp in range(1000, 3000, 50))
+    assert not any(c.args[0].linear.x for c in io.velocity.publish.call_args_list)
     assert io.result["edge_distance"] == distance
     assert ("approach_warning" in io.result) == warning
-    if warning:
-        assert "超出 20～35 厘米范围" in io.result["approach_warning"]
 
 
-def test_step_speed_reloads_only_when_starting_a_correction(step_config):
-    for speed in (.29, .31):
-        drive = TableApproach()
-        drive.update(0., 1., 0., .03, True)
-        assert drive.update(.05, 1., 0., .03, True) == (.27, 0.)
-        for t in np.arange(.1, .95, .05):
-            assert drive.update(t, .38, 0., .03, True) == (0., 0.)
-        step_config.write_text(f"step_speed_mps: {speed}\n")
-        assert drive.update(.95, .38, 0., .03, True) == (speed, 0.)
-        step_config.write_text("step_speed_mps: 0.25\n")
-        assert drive.update(1., .38, 0., .03, True) == (speed, 0.)
-
-
-@pytest.mark.parametrize("distance, grounded", [(.33, False), (.30, True)])
-def test_single_correction_brakes_on_lift_or_target_and_settles(distance, grounded):
+def test_restart_after_turn_does_not_brake_on_initial_lean():
     drive = TableApproach()
-    for t in np.arange(0., .9, .05):
-        assert drive.update(t, .3737, 0., .03, True) == (0., 0.)
-    assert drive.update(.9, .3737, 0., .03, True) == (.28, 0.)
-    assert drive.phase == "向前补走一步"
-    assert drive.update(.95, distance, 0., .03, grounded) == (0., 0.)
-    for t in np.arange(1., 1.8, .05):
+    error = np.deg2rad(16)
+    drive.update(0., .94, 0., .05, True)
+    assert drive.update(.05, .94, 0., .05, True) == (.27, 0.)
+    assert drive.update(3.05, .491, error, .05, True) == (0., 0.)
+    for t in np.arange(3.10, 4., .05):
+        drive.update(t, .418, error, .05, True)
+    assert drive.turn > 0.
+    assert drive.update(4.45, .41, 0., .05, True) == (0., 0.)
+    for t in np.arange(4.5, 5.4, .05):
+        drive.update(t, .437, 0., .05, True)
+    # The old controller stopped at 39.9 cm, just 0.53 s into the restart.
+    assert drive.update(5.4, .437, 0., .05, True) == (.27, 0.)
+    assert drive.update(5.7, .42, 0., .05, True) == (.27, 0.)
+    assert drive.update(5.93, .399, 0., .05, True) == (.27, 0.)
+    assert drive.update(6.3, .375, 0., .05, True) == (.27, 0.)
+    assert drive.update(6.75, .355, 0., .05, True) == (0., 0.)
+
+
+def test_walking_prediction_stays_active_after_first_landing():
+    drive = Approach()
+    assert drive.update(0., .6, .05, True) == .27
+    assert drive.update(.2, .50, .05, False) == .27
+    assert drive.update(.5, .395, .05, True) == 0.
+
+
+def test_repeat_corrections_reload_speed_and_finish_on_settled_distance(step_config):
+    drive = TableApproach()
+    drive.update(0., .50, 0., .03, True)
+    drive.update(.05, .50, 0., .03, True)
+    assert drive.update(.35, .39, 0., .03, False) == (0., 0.)
+    for start, speed, settled in [(1.2, .28, .425), (3.05, .29, .351)]:
+        step_config.write_text(f"step_speed_mps: {speed}\n")
+        for n in range(6, 0, -1):
+            assert drive.update(start - n*.05, settled, 0., .03, True) == (0., 0.)
+            assert not drive.done
+        assert drive.update(start, settled, 0., .03, True) == (speed, 0.)
+        assert drive.phase == "向前补走"
+        step_config.write_text("step_speed_mps: 0.25\n")
+        assert drive.update(start + .9, settled - .04, 0., .03, True) == (speed, 0.)
+        assert drive.update(start + 1., .32, 0., .03, False) == (0., 0.)
+    for t in np.arange(4.1, 4.9, .05):
         assert drive.update(t, .31, 0., .03, True) == (0., 0.)
-        assert not drive.done
-    assert drive.update(1.8, .31, 0., .03, True) == (0., 0.)
+    assert drive.update(4.95, .31, 0., .03, True) == (0., 0.)
     assert drive.done
+
+
+def test_approach_does_not_hand_off_while_still_far(monkeypatch, approach_io):
+    io = approach_io
+
+    def distance(*args):
+        if io.now < 1200:
+            return .30
+        if io.now < 5000:
+            return .375
+        return .31
+
+    monkeypatch.setattr("plugins.bxi_table_grasp.approach.imu_edge_distance", distance)
+    io.run((stamp, stamp + 30) for stamp in range(1000, 8000, 50))
+    speeds = [c.args[0].linear.x for c in io.velocity.publish.call_args_list]
+    assert sum(v == .28 and prev == 0. for prev, v in zip(speeds, speeds[1:])) >= 2
+    assert io.result["edge_distance"] == .31
+    assert "approach_warning" not in io.result
 
 
 @pytest.mark.skipif(not (PREFIX / "share/bxi_example_py_elf3").exists(), reason="ELF3 assets unavailable")
 @pytest.mark.parametrize("start, delay_ms, angle", [
-    (.85, 76, 0), (1., 60, 0), (1.15, 120, 0), (1., 100, 18), (1., 80, -16)])
+    (.437, 60, 0), (.36, 60, 0), (.85, 76, 0), (1., 60, 0), (1.15, 120, 0),
+    (.44, 60, 18), (.94, 60, 11.5), (1., 100, 18), (1., 80, -16)])
 def test_delayed_elf3_closed_loop(start, delay_ms, angle):
     pytest.importorskip("mujoco")
     pytest.importorskip("onnxruntime")
     sim = Elf3Simulation()
-    drive = TableApproach() if angle else Approach()
+    drive = TableApproach()
     command = np.zeros(3, np.float32)
     speed = turn = 0.
     samples = []
@@ -287,11 +318,8 @@ def test_delayed_elf3_closed_loop(start, delay_ms, angle):
         # MuJoCo integrates every 2 ms, lidar delivers every 50 ms.
         if i % 25 == 0 and i*2 >= delay_ms:
             distance = samples[i-delay_ms//2]
-            if angle:
-                speed, turn = drive.update(t-delay_ms/1000, distance, errors[i-delay_ms//2], delay_ms/1000, True)
-                assert not (speed and turn)
-            else:
-                speed = drive.update(t-delay_ms/1000, distance, delay_ms/1000, True)
+            speed, turn = drive.update(t-delay_ms/1000, distance, errors[i-delay_ms//2], delay_ms/1000, True)
+            assert not (speed and turn)
             if drive.done:
                 break
         if i % 10 == 0:

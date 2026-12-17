@@ -18,37 +18,54 @@ from .step_feedback import StepFeedback
 GATEWAY_COMMAND = "/cmd_vel_safe"
 FORWARD = .27
 RUNOUT = .096
+# Fit to ELF3 flat-floor starts at 0.27–0.28 m/s. After a 1 s pulse the
+# torso can rebound 2 cm. At 1.2 s it continues forward about 3–5 cm.
+STARTUP_OFFSET = .29
+STEP_REBOUND = .02
 PERIOD = .05
 MAX_AGE = .2
 NEAR_LIMIT = TABLE_EDGE_DISTANCE - .10
 FAR_LIMIT = TABLE_EDGE_DISTANCE + .05
-STEP_DURATION = .85
 CONFIG = Path(__file__).with_suffix(".yaml")
 STEP_CONFIG = Path("/opt/bxi/config/approach_step.yaml")
 
 
 class Approach:
-    def __init__(self, forward=FORWARD):
-        self.forward = forward
+    def __init__(self, correction=False):
+        self.correction = correction
+        self.forward = FORWARD
+        if correction:
+            path = STEP_CONFIG if STEP_CONFIG.exists() else CONFIG
+            self.forward = float(yaml.safe_load(path.read_text())["step_speed_mps"])
+        self.started = None
+        self.walking = False
         self.history = deque()
         self.stopped = None
         self.done = False
 
-    def update(self, stamp, distance, age, grounded, step_end=None):
+    def update(self, stamp, distance, age, grounded):
         self.history.append((stamp, distance))
         while len(self.history) > 1 and stamp - self.history[0][0] > .35:
             self.history.popleft()
         start, initial = self.history[0]
         speed = max(0., (initial-distance)/(stamp-start)) if stamp > start else 0.
-        # No low-speed tail: it can drop below the gait's stepping threshold.
+        now = stamp + age
+        if self.started is None:
+            self.started = now
+            if distance <= FAR_LIMIT:
+                self.stopped = now
         if self.stopped is None:
-            if step_end is not None:
-                # Starting from rest has less runout than continuous walking.
-                if grounded and stamp + age < step_end and distance > TABLE_EDGE_DISTANCE:
-                    return self.forward
-            elif distance > TABLE_EDGE_DISTANCE + RUNOUT + speed * (age + PERIOD/2):
+            self.walking = self.walking or not grounded
+            runout = RUNOUT
+            if not self.walking:
+                # Torso lean precedes the first footfall. A short correction
+                # can spring back even when the IMU briefly crosses the target.
+                rebound = STEP_REBOUND if self.correction else 0.
+                estimate = self.forward * (now - self.started) - STARTUP_OFFSET
+                runout = min(RUNOUT, max(-rebound, estimate))
+            if distance > TABLE_EDGE_DISTANCE + runout + speed * (age + PERIOD/2):
                 return self.forward
-            self.stopped = stamp + age
+            self.stopped = now
         if (stamp - self.stopped >= .8 and grounded and stamp - start >= .25
                 and np.ptp([d for _, d in self.history]) < .015):
             self.done = True
@@ -60,7 +77,6 @@ class TableApproach:
 
     def __init__(self):
         config = yaml.safe_load(CONFIG.read_text())
-        self.step_end = None
         self.tolerance = radians(config["alignment_tolerance_deg"])
         # Once turning, aim near the center so rebound won't immediately retrigger a turn.
         self.turn_target = min(self.tolerance, radians(3))
@@ -83,17 +99,13 @@ class TableApproach:
                 self.stopped = stamp + age
                 self.phase = "正在停稳准备重新对准"
             else:
-                speed = self.drive.update(stamp, distance, age, grounded, self.step_end)
-                if (self.drive.done and abs(error) <= self.tolerance
-                        and distance > FAR_LIMIT and self.step_end is None):
-                    # Read once per correction, keeping the command constant mid-step.
-                    path = STEP_CONFIG if STEP_CONFIG.exists() else CONFIG
-                    speed = float(yaml.safe_load(path.read_text())["step_speed_mps"])
-                    self.step_end = stamp + age + STEP_DURATION
-                    self.drive = Approach(speed)
+                speed = self.drive.update(stamp, distance, age, grounded)
+                if self.drive.done and abs(error) <= self.tolerance and distance > FAR_LIMIT:
+                    self.drive = Approach(correction=True)
+                    speed = self.drive.update(stamp, distance, age, grounded)
                 self.phase = "正在确认停稳"
                 if speed:
-                    self.phase = "向前补走一步" if self.step_end is not None else "直线接近"
+                    self.phase = "向前补走" if self.drive.correction else "直线接近"
                 if self.drive.done:
                     self.drive = None
                     self.done = abs(error) <= self.tolerance
