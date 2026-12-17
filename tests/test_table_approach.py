@@ -9,6 +9,9 @@ from plugins.bxi_table_grasp.approach import Approach, TableApproach, TableScene
 from tools.motion_probe import Elf3Simulation, PREFIX
 
 
+OBSTACLE = [[.7, .1, .5], [.7, .1, .65]]
+
+
 def scene(reference=(), edge=1.):
     floor = [[x, y, 0.] for x in np.arange(-1., 2., .2) for y in np.arange(-1., 1., .2)]
     top = [] if edge is None else [[edge, y, .75] for y in np.arange(-.35, .35, .03)]
@@ -25,12 +28,34 @@ def test_planned_outline_does_not_require_a_visible_or_matching_rim(edge):
 
 
 def test_initial_corridor_check_without_visible_rim():
-    table = scene(reference=[[.7, .1, .5]], edge=None)
+    table = scene(reference=OBSTACLE, edge=None)
     assert "通道有障碍" in table.obstacle
     assert table.reference is None
     table.prepare(np.array([[1.4, 0., .35]]), np.zeros(2))
     assert table.obstacle is None
     assert table.reference.n == 1
+
+
+def test_isolated_returns_do_not_stop_approach_or_change_monitor_scan():
+    table = scene(reference=[[.7, 0., .5]], edge=None)
+    assert table.obstacle is None
+    # Same bearing, but separated in 3D from each other and the previous point.
+    ranges = table.scan(np.array([[.7, 0., .9], [.7, 0., 1.3]]), np.zeros(2), 0., 1.)
+    assert table.obstacle is None
+    assert ranges[360] == pytest.approx(.7)
+
+
+def test_repeated_sparse_return_stops_until_clear_in_odom():
+    table = scene(edge=None)
+    point = np.array([[.7, 0., .5]])
+    table.scan(point, np.zeros(2), 0., 1.)
+    assert table.obstacle is None
+    table.scan(point, np.array([.22, 0.]), 0., .78)
+    assert table.obstacle
+    table.scan(np.array([[2., 0., .5]]), np.array([.22, 0.]), 0., .78)
+    assert table.obstacle is None
+    table.scan(point, np.array([.22, 0.]), 0., .78)
+    assert table.obstacle is None
 
 
 @pytest.mark.parametrize("sign", [-1, 1])
@@ -133,7 +158,7 @@ def test_slow_initialization_discards_buffered_clouds_but_live_timeout_still_sto
     from rclpy.time import Time
     from plugins.bxi_table_grasp import approach
     io = approach_io
-    table = scene(reference=[[.7, .1, .5]] if blocked else [])
+    table = scene(reference=OBSTACLE if blocked else [])
 
     def build(*args):
         io.now += 350  # Simulate synchronous initialization on a frame already 80 ms old.
@@ -158,21 +183,21 @@ def test_obstacle_at_start_and_during_walk_resumes_then_times_out(approach_io, s
     floor = [[x, y, 0.] for x in np.arange(-1., 2., .2) for y in np.arange(-1., 1., .2)]
 
     def frames():
-        io.points = np.array([*floor, [.7, .1, .5]])
+        io.points = np.array([*floor, *OBSTACLE])
         yield 1000, 1030, None
         assert "等待障碍消失" in io.result["approach_phase"]
         io.points = np.array(floor)
         yield 1050, 1080, None
         yield 1100, 1130, 0
         yield 1150, 1180, 0
-        io.points = np.array([[.7, .1, .5]])
+        io.points = np.array(OBSTACLE)
         yield 1200, 1230, 0
         io.points = np.array([[2., 0., .75]])
         yield 1250, 1280, 1
         yield 1300, 1330, 0
         assert [c.args[0].linear.x for c in io.velocity.publish.call_args_list] == [0., 0., .27, 0., 0., .27]
         if source == "point":
-            io.points = np.array([[.7, .1, .5]])
+            io.points = np.array(OBSTACLE)
         for stamp in range(1350, 31500, 100):
             yield stamp, stamp + 30, int(source == "monitor")
 
@@ -198,13 +223,13 @@ def test_private_scan_recognizes_table_plane_without_hiding_new_obstacles():
 @pytest.mark.parametrize("point", [[1.01, .1, .35], [.94, 0., .75], [.70, .29, 1.25]])
 def test_swept_body_checks_low_legs_rim_and_arm_height(point):
     table = scene()
-    table.scan(np.array([point]), np.zeros(2), 0., 1.)
+    table.scan(np.array([point, np.add(point, [0., 0., .1])]), np.zeros(2), 0., 1.)
     assert "通道有障碍" in table.obstacle
 
 
 def test_even_known_table_cannot_intrude_into_the_body():
     table = scene()
-    table.scan(np.array([[1., 0., .75]]), np.array([.76, 0.]), 0., .24)
+    table.scan(np.array([[1., 0., .75], [1., .1, .75]]), np.array([.76, 0.]), 0., .24)
     assert "通道有障碍" in table.obstacle
 
 

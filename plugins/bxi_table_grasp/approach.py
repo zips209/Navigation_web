@@ -22,6 +22,7 @@ RUNOUT = .096
 PERIOD = .05
 TOLERANCE = .10
 OBSTACLE_TIMEOUT = 30
+NEIGHBOR_RADIUS = .20
 CONFIG = Path(__file__).with_suffix(".yaml")
 
 
@@ -132,6 +133,7 @@ class TableScene:
         if self.floor is None:
             raise RuntimeError("靠桌前未识别到地面")
         self.reference = None
+        self.previous_corridor = np.empty((0, 3))
         self.prepare(points, position)
 
     def prepare(self, points, position):
@@ -164,16 +166,23 @@ class TableScene:
         xy = (xyz[:, :2] - position) @ rotation(heading)
         x, y = xy.T
         z = xyz[:, 2]
-        # Check *all* returns before removing known surfaces. At table height
+        # Check the corridor before removing known surfaces. At table height
         # the ELF3 wrist reaches 21.5 cm from the lidar, plus 3 cm clearance.
         low = z < self.height - .05
         front = np.where(low, self.front, .245)
         side = np.where(low, self.side, .33)
         path = (x >= 0) & (x <= max(0., distance - TABLE_EDGE_DISTANCE) + front) & (abs(y) <= side)
+        # Match in odom so a sparse return can be confirmed even as the robot moves.
+        current = xyz[path]
         self.obstacle = None
-        if path.any():
-            i = np.flatnonzero(path)[0]
-            self.obstacle = f"靠桌通道有障碍，前方 {x[i]:.2f} 米、高 {z[i]:.2f} 米"
+        if len(current):
+            tree = cKDTree(np.vstack((current, self.previous_corridor)))
+            # The nearest point is the query itself. Require one more nearby return.
+            supported = tree.query(current, k=2)[0][:, 1] <= NEIGHBOR_RADIUS
+            if supported.any():
+                i = np.flatnonzero(path)[supported.argmax()]
+                self.obstacle = f"靠桌通道有障碍，前方 {x[i]:.2f} 米、高 {z[i]:.2f} 米"
+        self.previous_corridor = current
         return xy
 
     def scan(self, points, position, heading, distance):
