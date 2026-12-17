@@ -42,7 +42,7 @@ def test_approach_tries_robot_side_then_faces_table_from_reachable_side(bearing)
 
 @pytest.mark.parametrize('first_status', ['succeeded', 'failed', 'canceled'])
 def test_table_approach_requires_confirmed_alignment(tmp_path, first_status, monkeypatch):
-    from contextlib import asynccontextmanager
+    from unittest.mock import Mock
     from plugins.bxi_table_grasp import workbench
     from types import SimpleNamespace
     from adapter import Adapter
@@ -63,10 +63,7 @@ def test_table_approach_requires_confirmed_alignment(tmp_path, first_status, mon
     approached = []
     adapter.ownership = SimpleNamespace(node=object())
 
-    @asynccontextmanager
-    async def monitor(node, check, *, approach):
-        assert approach
-        yield check
+    monitor = Mock()
 
     async def advance(node, plan, check, progress, timeout):
         check()
@@ -105,6 +102,7 @@ def test_table_approach_requires_confirmed_alignment(tmp_path, first_status, mon
 
     asyncio.run(run())
     submitted = [body for _, path, body in robot.calls if path.endswith('/nav/goal')]
+    monitor.assert_not_called()
     assert submitted == [alignment]
     assert approached == ([goal] if first_status == 'succeeded' else [])
     assert not any(path.endswith('/tour/start') for _, path, _ in robot.calls)

@@ -18,13 +18,13 @@ import httpx
 from .capture import prompt_images, wrist_frames
 from .gripper import GripperClient
 from .navigation import BxiNavigation
-from .approach import approach_table
-from .retreat import APPROACH_COMMAND, APPROACH_SCAN, APPROACH_STATUS, REVERSE_COMMAND, motion_monitor, reverse_steps
+from .approach import GATEWAY_COMMAND, approach_table
+from .retreat import REVERSE_COMMAND, motion_monitor, reverse_steps
 from .task import GraspTask, inference_api, model_status
 
 
 NAVIGATION_VELOCITY_TOPICS = (
-    APPROACH_COMMAND, APPROACH_SCAN, APPROACH_STATUS, REVERSE_COMMAND, "/cmd_vel", "/cmd_vel_safe", "/motion_commands",
+    REVERSE_COMMAND, "/cmd_vel", GATEWAY_COMMAND, "/motion_commands",
     "/hardware/state_machine_info", "/bxi/control/ownership",
     "/nav/odom", "/scan", "/nav/obstacle_state", "/nav/status",
 )
@@ -80,9 +80,7 @@ class WorkbenchNavigation(BxiNavigation):
 
         check_control()
         node = adapter.ownership.node
-        async with motion_monitor(node, check_control, approach=True) as check_monitor:
-            await approach_table(node, plan, check_monitor,
-                                 self.result, self.config["arrival_timeout_s"])
+        await approach_table(node, plan, check_control, self.result, self.config["arrival_timeout_s"])
         check_control()
         if self.result.get("approach_warning"):
             adapter.note(self.result["approach_warning"], "warning")

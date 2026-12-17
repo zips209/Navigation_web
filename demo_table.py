@@ -148,8 +148,7 @@ def approach_goals(table, robot, plan, resolution):
                             0, outer)
             x, y = center + radius * direction
             if distance == ALIGNMENT_EDGE_DISTANCE:
-                # Only the staging pose is a Nav2 goal. The approach controller
-                # checks the last leg against the 3D scene from that pose.
+                # Only the staging pose is a Nav2 goal.
                 end = plan(x, y, yaw, start=None)
                 if end is None or math.dist(end, (x, y)) > resolution / math.sqrt(2) + 1e-6:
                     break

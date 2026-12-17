@@ -309,9 +309,12 @@ with tempfile.TemporaryDirectory() as temp,sync_playwright() as p:
         server.grasp.publish(dict(stage='table_approach',task_id=task_id,approach_phase='直线接近',edge_distance=.57))
         page.wait_for_function("() => $('table-grasp-phase').textContent.includes('已对齐')")
         assert '直线接近 · 距桌沿 57 厘米' in page.locator('#table-grasp-feedback').inner_text()
-        server.grasp.publish(dict(stage='table_approach',task_id=task_id,approach_phase='已停车等待障碍消失'))
-        page.wait_for_function("() => $('table-grasp-feedback').textContent.includes('等待障碍消失')")
+        obstacle['status']=1
+        page.wait_for_function("() => obstacles.status===1 && $('obstacle-feedback').textContent==='靠桌期间避障已关闭'")
+        assert page.locator('#obstacle-state').inner_text() != '避障停车'
         server.grasp.publish(dict(stage='handoff',task_id=task_id,approach_warning='停稳后距桌沿 41.0 厘米，超出 20～35 厘米范围，继续抓取'))
+        page.wait_for_function("() => $('obstacle-state').textContent==='避障停车'")
+        obstacle['status']=None
         page.wait_for_function("() => $('table-grasp-feedback').textContent.includes('超出 20～35 厘米范围')")
         server.grasp.publish(dict(stage='prompt',task_id=task_id))
         page.wait_for_function("() => $('table-grasp-phase').textContent==='模型正在思考'")

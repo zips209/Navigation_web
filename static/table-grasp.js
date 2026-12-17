@@ -103,6 +103,7 @@ const demoTask = (() => {
     status,
     reset() { currentId = null; error = ''; },
     get active() { return !!latest.active; },
+    get approaching() { return latest.active && latest.stage === 'table_approach'; },
     get showPlan() { return latest.active && !['starting','scanning'].includes(latest.stage); },
     get pending() { return pending; },
     get available() { return online && !latest.unavailable; }

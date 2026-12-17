@@ -486,20 +486,20 @@ const {draw, fit, setPoseTarget, unproject, hitAt, heightRange, heightColorCss} 
         demoView && demoEndpoint(),!!demoEndDraft]);
       const vizKey=JSON.stringify([viz.heightColor,viz.showMap,viz.showLive,viz.liveBoost,viz.showGrid,viz.showTrajectory,viz.showFootprint,viz.pointSize,hoverWorld?.x,hoverWorld?.y,poseDisplay?.x,poseDisplay?.y,poseDisplay?.z,poseDisplay?.yaw]);
       const scene=[w,h,ratio,view3d,camera.x,camera.y,camera.z,camera.scale,camera.angle,camera.tilt,
-        demoView,demoView && obstacles,demoView && demoTask.showPlan && state?.demo_plan?.id,preview,mapPoints,livePoints,cloud.floor_plane,preview?'':statusGeometry,edits,vizKey,inspectedPoint];
+        demoView,demoView && obstacles,demoView && demoTask.approaching,demoView && demoTask.showPlan && state?.demo_plan?.id,preview,mapPoints,livePoints,cloud.floor_plane,preview?'':statusGeometry,edits,vizKey,inspectedPoint];
       if(drawnScene&&scene.every((value,index)=>value===drawnScene[index]))return;
       drawFrame(w,h,ratio,preview,mapPoints,livePoints,multi);
       drawnScene=scene;
     });
   }
   function drawObstacles(project,pose){
-    const scan=obstacles?.scan, stopped=obstacles?.status===1;
+    const scan=obstacles?.scan, stopped=!demoTask.approaching && obstacles?.status===1;
     const count=scan?.hits.length||0;
     $('obstacle-panel').dataset.tone=stopped?'stop':count?'hit':'idle';
     $('obstacle-state').textContent=stopped?'避障停车':!scan?'等待激光':count?'停车区内有障碍':'停车区内无点';
     $('obstacle-range').textContent=count?'最近 '+Math.round(scan.nearest*100)+' cm · '+count+' 点':scan?'前方停车区 · 0 点':'暂无扫描数据';
-    const source=obstacles?.approach?'靠桌':'导航';
-    $('obstacle-feedback').textContent=stopped?source+'已要求停车':obstacles?.status===0?source+'未要求停车':'暂无'+source+'反馈';
+    $('obstacle-feedback').textContent=demoTask.approaching?'靠桌期间避障已关闭':
+      stopped?'导航已要求停车':obstacles?.status===0?'导航未要求停车':'暂无导航反馈';
     const view=$('obstacle-view'), inset=view.getContext('2d');
     inset.clearRect(0,0,view.width,view.height);
     if(!scan)return;
