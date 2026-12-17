@@ -18,7 +18,7 @@ def test_demo_initialization_only_polls_status_and_recovers(tmp_path, monkeypatc
     key = tmp_path / "key"
     key.write_text("test")
     path = tmp_path / "config.json"
-    path.write_text(json.dumps(dict(inference_url="http://gpu:8088", deployment_key_file=str(key))))
+    path.write_text(json.dumps(dict(inference_url="http://gpu:18088", deployment_key_file=str(key))))
     adapter = SimpleNamespace(ownership=None, stop=threading.Event())
     calls = []
 
@@ -48,7 +48,7 @@ def test_demo_initialization_only_polls_status_and_recovers(tmp_path, monkeypatc
     grasp.initialize()
     assert finished.wait(5)
     factory.assert_called_once()
-    assert calls == [("GET", "http://gpu:8088/api/v1/status")] * 2
+    assert calls == [("GET", "http://gpu:18088/api/v1/status")] * 2
     assert grasp.model["model_name"] == "抓取模型" and not grasp.model["message"]
 
 
@@ -61,13 +61,13 @@ def test_start_rechecks_resident_model_before_any_scan(tmp_path, monkeypatch, re
     key = tmp_path / "key"
     key.write_text("test")
     path = tmp_path / "config.json"
-    path.write_text(json.dumps(dict(inference_url="http://gpu:8088", deployment_key_file=str(key))))
+    path.write_text(json.dumps(dict(inference_url="http://gpu:18088", deployment_key_file=str(key))))
     adapter = SimpleNamespace(ownership=None, command=Mock())
     grasp = WorkbenchGrasp(adapter, path)
     grasp.model = dict(state="ready", model_id="old", model_name="old", message="")
 
     def reply(request):
-        assert request.method == "GET" and str(request.url) == "http://gpu:8088/api/v1/status"
+        assert request.method == "GET" and str(request.url) == "http://gpu:18088/api/v1/status"
         assert request.headers["X-Shared-Key"] == "test"
         if response is None:
             raise httpx.ConnectError("offline")
@@ -85,12 +85,12 @@ def test_start_rechecks_resident_model_before_any_scan(tmp_path, monkeypatch, re
 def test_unified_service_reports_resident_display_name_and_demo_routes(tmp_path):
     key = tmp_path / "key"
     key.write_text("test")
-    config = dict(inference_url="http://gpu:8088", deployment_key_file=str(key), delivery=True)
+    config = dict(inference_url="http://gpu:18088", deployment_key_file=str(key), delivery=True)
     grasp = WorkbenchGrasp(SimpleNamespace(ownership=None), tmp_path / "config.json")
     paths = {}
 
     def reply(request):
-        assert request.method == "GET" and request.url.port == 8088
+        assert request.method == "GET" and request.url.port == 18088
         if request.url.path == "/openapi.json":
             return httpx.Response(200, json={"paths": paths})
         assert request.headers["X-Shared-Key"] == "test"
@@ -119,7 +119,7 @@ def test_model_change_during_navigation_prevents_control_handoff(tmp_path):
                                                  shadow=False, running=False, connection="disconnected", robot={}))
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
-            task = GraspTask(client, nav, {"inference_url": "http://gpu:8088"}, "key", {}, tmp_path)
+            task = GraspTask(client, nav, {"inference_url": "http://gpu:18088"}, "key", {}, tmp_path)
             with pytest.raises(RuntimeError, match="模型已切换"):
                 await task.execute()
         nav.wait_for_table.assert_awaited_once()

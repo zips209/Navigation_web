@@ -41,7 +41,7 @@ def test_prompt_is_an_exact_option_from_three_views(choice):
 
 def test_demo_uses_resident_model_and_needs_three_consecutive_wrist_hits(tmp_path, monkeypatch):
     config = dict(model_id="default", follow_data_platform_model=True, policy_task="原始配置", target="水瓶",
-                  robot_ip="elf3-49.local", bootstrap_port=8089, inference_url="http://gpu:8088",
+                  robot_ip="elf3-49.local", bootstrap_port=8089, inference_url="http://gpu:18088",
                   qwen_timeout_s=1, attempt_timeout_s=1, bxi={"deployment_timeout_s": 1}, operations_timeout_s=1)
     starts, decisions = [], []
     addresses = iter(["192.168.2.126", "192.168.2.127"])
@@ -77,7 +77,7 @@ def test_demo_uses_resident_model_and_needs_three_consecutive_wrist_hits(tmp_pat
             if action == "info":
                 assert request.url.host == ip
                 return httpx.Response(200, json=dict(active=True, phase="ready", profile_spec={"state_names": []}))
-            assert request.url.port == 8088
+            assert request.url.port == 18088
             if action == "status":
                 return httpx.Response(200, json=state)
             body = json.loads(request.content)
