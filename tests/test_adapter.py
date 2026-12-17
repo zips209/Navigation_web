@@ -155,6 +155,24 @@ def test_http_readonly_load_and_pcd_import(adapter):
     finally:server.shutdown();server.server_close()
 
 
+def test_cloud_includes_ground_plane_without_changing_world_coordinates(adapter):
+    adapter.map_cloud_id = adapter.selected
+    plane = [.02, 0., -1.4]
+    adapter.map_preview = dict(points=[[2., 1., -.61]], floor_plane=plane)
+    full = adapter.cloud('')
+    assert full['floor_plane'] == plane
+    assert full['map'] == [[2., 1., -.61]]
+    adapter.live = [[2., 1., -1.36], [2., 1., -.61]]
+    delta = adapter.cloud(full['map_version'])
+    assert 'map' not in delta and delta['floor_plane'] == plane
+    assert delta['live'] == [[2., 1., -.61]]
+    assert adapter.pose_args(dict(x=2., y=1., z=-1.36, yaw=0.)) == dict(x=2., y=1., yaw=0.)
+
+    adapter.runtime['current_mode'] = 'new_mapping'
+    adapter.live = [[x, y, -1.2] for x in range(6) for y in range(6)]
+    assert adapter.cloud()['floor_plane'] == pytest.approx([0., 0., -1.2])
+
+
 def test_cloud_delta_sends_a_replaced_map_and_keeps_live_points(adapter):
     adapter.map_cloud_id = adapter.selected
     adapter.grid = [[1, 2, 3]]

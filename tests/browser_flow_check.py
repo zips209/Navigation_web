@@ -250,9 +250,34 @@ with tempfile.TemporaryDirectory() as temp,sync_playwright() as p:
         assert launches==[('m',False,None)] and page.locator('#demo-go').is_disabled()
         assert page.locator('#control-drawer button:visible').count()==2
         task_id=server.grasp.job.identifier
+        with a.lock:
+            a.map_cloud_id = a.selected
+            a.map_preview = dict(points=[[3., 1., -.61]], floor_plane=[.02, 0., -1.4])
+            a.cloud_version += 1
+            a.demo_plan = dict(id='side', alignment=dict(x=2.6, y=1, yaw=0), goal=dict(x=3.3, y=1, yaw=0),
+                               table=dict(x=4, y=1, height=.75, outline=[[3.6,.6],[4.4,.6],[4.4,1.4],[3.6,1.4]]))
         server.grasp.publish(dict(stage='navigation',task_id=task_id))
         page.wait_for_function("() => $('table-grasp-phase').textContent==='正在前往桌前'")
         assert '1 米处对齐' in page.locator('#table-grasp-feedback').inner_text()
+        page.wait_for_function("() => state.demo_plan?.id==='side' && cloud.floor_plane && demoTask.showPlan")
+        # Side view at 100 pixels/m. Check rendered marker colors and picked world Z.
+        markers = page.evaluate("""async () => {
+          follow=false;view3d=true;
+          Object.assign(camera,{x:3,y:1,z:-1,scale:100,angle:0,tilt:Math.PI/2});
+          draw();
+          await new Promise(requestAnimationFrame);
+          const ctx=canvas.getContext('2d');
+          return [[-100,36],[-40,35],[30,33],[100,-43],[0,-39]].map(([dx,dy])=>{
+            const x=canvas.clientWidth/2+dx,y=canvas.clientHeight/2+dy;
+            const hit=hitAt({x,y});
+            return [hit?.label, Math.round(100*hit?.point[2]), ...ctx.getImageData(x-4,y,1,1).data.slice(0,3)];
+          });
+        }""")
+        assert markers[:4] == [['机器人位置',-136,52,211,153], ['1 米对齐点',-135,101,221,207],
+                               ['目标 · 停靠朝向',-133,247,208,112], ['现场桌心',-57,101,221,207]], markers
+        assert markers[4][:2] == ['地图点',-61]
+        page.locator('#two-d').click()
+        assert page.evaluate("() => hitAt({x:canvas.clientWidth/2-100,y:canvas.clientHeight/2})?.label==='机器人位置'")
         server.grasp.publish(dict(stage='table_approach',task_id=task_id,approach_phase='直线接近',edge_distance=.57))
         page.wait_for_function("() => $('table-grasp-phase').textContent.includes('已对齐')")
         assert '直线接近 · 距桌沿 57 厘米' in page.locator('#table-grasp-feedback').inner_text()

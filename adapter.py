@@ -427,13 +427,15 @@ class Adapter:
                     self._cloud_map_points = map_points
                     self._cloud_map_version = uuid.uuid4().hex
                 current_map_version = self._cloud_map_version
+        plane = preview['floor_plane'] if preview is not None else None
         if live:
             xyz = np.asarray(live)
-            plane = preview['floor_plane'] if preview is not None else None
             if plane is None:
                 plane = floor_plane(xyz)
             live = above_floor(xyz, plane).tolist()
         result = dict(map=map_points, live=live, version=version)
+        if plane is not None:
+            result['floor_plane'] = plane
         if map_version is not None:
             result['map_version'] = current_map_version
             if map_version == current_map_version:

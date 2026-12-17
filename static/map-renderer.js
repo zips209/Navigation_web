@@ -9,16 +9,22 @@ const {draw, fit, setPoseTarget, unproject, hitAt, heightRange, heightColorCss} 
   const ctx = canvas.getContext('2d');
   const glCanvas = $('map-gl');
   let poseTarget = null, poseDisplay = null, poseAnimId = 0, poseLastTime = 0;
+  function floorZ(x,y){
+    const plane=cloud.floor_plane;
+    return plane?plane[0]*x+plane[1]*y+plane[2]:0;
+  }
+  // Navigation overlays use height above the floor. Cloud points already use map Z.
+  function overlayPoint(x,y,height=0){
+    return [x,y,floorZ(x,y)+height];
+  }
   function setPoseTarget(p){
     if(!p){poseTarget=null;poseDisplay=null;if(poseAnimId){cancelAnimationFrame(poseAnimId);poseAnimId=0;}draw();return;}
     const next={x:p.x,y:p.y,z:p.z||0,yaw:p.yaw||0};
     if(!poseDisplay||Math.hypot(next.x-poseDisplay.x,next.y-poseDisplay.y)>1.5){
       poseTarget=next;poseDisplay={...next};
-      if(follow){camera.x=poseDisplay.x;camera.y=poseDisplay.y;camera.z=poseDisplay.z||0;}
       draw();return;
     }
     poseTarget=next;
-    if(follow&&poseDisplay){camera.x=poseDisplay.x;camera.y=poseDisplay.y;camera.z=poseDisplay.z||0;}
     if(!poseAnimId){poseLastTime=performance.now();poseAnimId=requestAnimationFrame(tickPose);}
   }
   function tickPose(now){
@@ -35,7 +41,6 @@ const {draw, fit, setPoseTarget, unproject, hitAt, heightRange, heightColorCss} 
       poseDisplay={x:poseDisplay.x+dx*alpha,y:poseDisplay.y+dy*alpha,z:(poseDisplay.z||0)+dz*alpha,yaw:poseDisplay.yaw+dyaw*alpha};
       poseAnimId=requestAnimationFrame(tickPose);
     }
-    if(follow){camera.x=poseDisplay.x;camera.y=poseDisplay.y;camera.z=poseDisplay.z||0;}
     draw();
   }
   function camDistance(w,h){return Math.max(4,(Math.max(w,h)*0.85)/Math.max(camera.scale,0.1));}
@@ -68,14 +73,23 @@ const {draw, fit, setPoseTarget, unproject, hitAt, heightRange, heightColorCss} 
         bestDistance=distance;bestDepth=depth;
       }
     }
-    function marker(p,label){
-      if(p)consider([p.x,p.y,p.z||0],label,12);
+    function marker(p,label,height=0){
+      if(p)consider(overlayPoint(p.x,p.y,height),label,12);
     }
     if(!libraryView){
       if(isMulti())waypoints.forEach((p,i)=>marker(p,'路线点 '+(i+1)));
       marker(poseDisplay||state?.pose,'机器人位置');
       marker(state?.goal,'执行目标');
       marker(selection,selectionKind==='location'?'初始位姿':'目标位姿');
+      if(demoView){
+        marker(demoEndpoint(),'搬运终点');
+        const plan=demoTask.showPlan && state?.demo_plan;
+        if(plan){
+          marker(plan.alignment,'1 米对齐点');
+          marker(plan.goal,'目标 · 停靠朝向');
+          marker(plan.table,'现场桌心',plan.table.height);
+        }
+      }
     }
     // Navigation markers are drawn over the clouds and take precedence on a hit.
     if(!hit){
@@ -452,6 +466,9 @@ const {draw, fit, setPoseTarget, unproject, hitAt, heightRange, heightColorCss} 
       const w=canvas.clientWidth,h=canvas.clientHeight,ratio=Math.min(window.devicePixelRatio||1,2);
       if(!w||!h)return;
       const preview=!!libraryView,multi=!preview&&!demoView&&isMulti();
+      if(follow && poseDisplay && !preview){
+        camera.x=poseDisplay.x;camera.y=poseDisplay.y;camera.z=floorZ(camera.x,camera.y);
+      }
       if(inspectedPoint && inspectedPoint.scope!==(libraryView||state?.map))inspectedPoint=null;
       const mapPoints=preview?libraryCloud.points:cloud.map,livePoints=preview?null:cloud.live;
       if(!preview&&drawnStatus!==state){
@@ -463,7 +480,7 @@ const {draw, fit, setPoseTarget, unproject, hitAt, heightRange, heightColorCss} 
         demoView && demoEndpoint(),!!demoEndDraft]);
       const vizKey=JSON.stringify([viz.heightColor,viz.showMap,viz.showLive,viz.liveBoost,viz.showGrid,viz.showTrajectory,viz.showFootprint,viz.pointSize,hoverWorld?.x,hoverWorld?.y,poseDisplay?.x,poseDisplay?.y,poseDisplay?.yaw]);
       const scene=[w,h,ratio,view3d,camera.x,camera.y,camera.z,camera.scale,camera.angle,camera.tilt,
-        demoView,demoView && obstacles,demoView && demoTask.showPlan && state?.demo_plan?.id,preview,mapPoints,livePoints,preview?'':statusGeometry,edits,vizKey,inspectedPoint];
+        demoView,demoView && obstacles,demoView && demoTask.showPlan && state?.demo_plan?.id,preview,mapPoints,livePoints,cloud.floor_plane,preview?'':statusGeometry,edits,vizKey,inspectedPoint];
       if(drawnScene&&scene.every((value,index)=>value===drawnScene[index]))return;
       drawFrame(w,h,ratio,preview,mapPoints,livePoints,multi);
       drawnScene=scene;
@@ -515,7 +532,8 @@ const {draw, fit, setPoseTarget, unproject, hitAt, heightRange, heightColorCss} 
       canvas.width=pixelWidth;canvas.height=pixelHeight;
     }
     if(glEngine)glEngine.render(w,h,ratio,mapPoints,livePoints,preview);
-    const project=projection(w,h);
+    const projectWorld=projection(w,h);
+    const project=preview||!view3d?projectWorld:([x,y,height])=>projectWorld(overlayPoint(x,y,height));
     ctx.setTransform(ratio,0,0,ratio,0,0);ctx.clearRect(0,0,w,h);
     const span=Math.max(w,h)/camera.scale,step=span>70?10:span>30?5:1;
     if(viz.showGrid){
@@ -531,8 +549,8 @@ const {draw, fit, setPoseTarget, unproject, hitAt, heightRange, heightColorCss} 
       if(view3d)line(project,[[0,0,0],[0,0,step*1.2]],'rgba(56,189,248,0.45)',1.8);
     }
     if(!glEngine){
-      if(preview||viz.showMap)drawPoints2d(project,w,h,mapPoints,viz.heightColor,preview?'#74d0b6':'#6ba7bd',viz.pointSize,viz.liveBoost&&!preview?0.55:0.95);
-      if(!preview&&viz.showLive)drawPoints2d(project,w,h,livePoints,false,viz.liveBoost?'#ffe066':'#f5c351',viz.pointSize+(viz.liveBoost?1.4:0.5),1);
+      if(preview||viz.showMap)drawPoints2d(projectWorld,w,h,mapPoints,viz.heightColor,preview?'#74d0b6':'#6ba7bd',viz.pointSize,viz.liveBoost&&!preview?0.55:0.95);
+      if(!preview&&viz.showLive)drawPoints2d(projectWorld,w,h,livePoints,false,viz.liveBoost?'#ffe066':'#f5c351',viz.pointSize+(viz.liveBoost?1.4:0.5),1);
     }
     if(preview){drawInspectedPoint(project);drawScaleAndGizmo(w,h);return;}
     if(state){
@@ -564,7 +582,8 @@ const {draw, fit, setPoseTarget, unproject, hitAt, heightRange, heightColorCss} 
     if(state?.goal && !aligning)arrow(project,state.goal,'#f5b952','执行目标',{pulse:state.mode==='navigating'});
     if(demoPlan){
       const {table,goal}=demoPlan;
-      const [x,y]=project([table.x,table.y,0]);
+      const center=[table.x,table.y,table.height];
+      const [x,y]=project(center);
       const footprint=state.demo_plan.footprint;
       if(footprint?.length){
         const c=Math.cos(goal.yaw),s=Math.sin(goal.yaw);
@@ -575,8 +594,8 @@ const {draw, fit, setPoseTarget, unproject, hitAt, heightRange, heightColorCss} 
         line(project,[[alignment.x,alignment.y,0],[goal.x,goal.y,0]],'#65ddcf',1.5,[4,5]);
         arrow(project,alignment,'#65ddcf','1 米对齐点',{pulse:aligning});
       }
-      if(table.outline?.length)line(project,[...table.outline,table.outline[0]].map(([x,y])=>[x,y,0]),'#65ddcf',1.5);
-      line(project,[[table.x,table.y,0],[goal.x,goal.y,0]],'#65ddcf',1.5,[4,5]);
+      if(table.outline?.length)line(project,[...table.outline,table.outline[0]].map(([x,y])=>[x,y,table.height]),'#65ddcf',1.5);
+      line(project,[center,[goal.x,goal.y,0]],'#65ddcf',1.5,[4,5]);
       ctx.beginPath();ctx.arc(x,y,5,0,2*Math.PI);ctx.fillStyle='#65ddcf';ctx.fill();
       drawPill(x+9,y-23,'现场桌心','#65ddcf');
       if(!state.goal || aligning){
@@ -595,7 +614,7 @@ const {draw, fit, setPoseTarget, unproject, hitAt, heightRange, heightColorCss} 
       }
     }
     drawDragHud(project,picking==='demo-end'?demoEndDraft:selection);
-    drawInspectedPoint(project);
+    drawInspectedPoint(projectWorld);
     drawScaleAndGizmo(w,h);
   }
   function fit(){
@@ -612,6 +631,7 @@ const {draw, fit, setPoseTarget, unproject, hitAt, heightRange, heightColorCss} 
     camera.scale=Math.max(.1,Math.min(80,usableW/(xmax-xmin+4),usableH/(ymax-ymin+4)));
     camera.x=(xmin+xmax)/2+(rightInset/2)/camera.scale;
     camera.y=(ymin+ymax)/2;
+    if(!libraryView)camera.z=floorZ(camera.x,camera.y);
     follow=false;draw();
   }
 
