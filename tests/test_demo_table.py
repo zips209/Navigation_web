@@ -160,6 +160,39 @@ def test_partial_round_top_uses_post_axis_and_restores_unseen_edge(visible_from)
         match_table([floor, table, table + [2., 1., 0.]])
 
 
+def test_distant_round_table_with_scattered_heights_needs_matching_post_and_rim():
+    from demo_table import InsufficientTableScan, match_table
+
+    x, y = np.mgrid[-5:5:.12, -5:5:.12]
+    floor = np.column_stack((x.ravel(), y.ravel(), np.zeros(x.size)))
+    # Simulate a noisy partial tabletop about 4 m away. Small neighborhoods
+    # no longer provide reliable horizontal normals.
+    rng = np.random.default_rng(42)
+    angles = rng.uniform(-1.45, 1.45, 260)
+    radii = rng.uniform(.2, .4, len(angles))
+    top = np.column_stack((-radii * np.cos(angles), radii * np.sin(angles),
+                           rng.normal(.75, .035, len(angles))))
+    z = np.linspace(.15, .60, 40)
+    post = np.column_stack((.025 * np.cos(z * 80), .025 * np.sin(z * 80), z))
+    offset = np.array([4., 1., 0.])
+    far = np.vstack((top, post)) + offset
+    result = match_table([floor, far])
+    assert (result['x'], result['y'], result['height']) == pytest.approx((4., 1., .75), abs=.02)
+    assert imu_edge_distance(result['outline'], np.array([3., 1.])) == pytest.approx(.6, abs=.02)
+
+    with pytest.raises(InsufficientTableScan):
+        match_table([floor, top + offset])
+    with pytest.raises(InsufficientTableScan):
+        match_table([floor, top + offset, post + offset + [0, .25, 0]])
+    with pytest.raises(InsufficientTableScan):
+        match_table([floor, top * [.65, .65, 1.] + offset, post + offset])
+    # A second table with a clean, flat top must not hide the distant one.
+    near = top.copy()
+    near[:, 2] = .75
+    with pytest.raises(ValueError, match='多张'):
+        match_table([floor, far, near, post])
+
+
 @pytest.fixture
 def registered_cloud():
     from types import SimpleNamespace

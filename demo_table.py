@@ -14,6 +14,7 @@ from ground import floor_plane
 
 # Geometry of merged_80x75.glb, in metres. The post tapers below the top.
 TOP_RADIUS = .40
+TOP_HEIGHT = .75
 POST_RADIUS = .036
 VOXEL = .03
 
@@ -56,13 +57,29 @@ def match_table(frames):
     values, vectors = np.linalg.eigh(neighbors.transpose(0, 2, 1) @ neighbors)
     flat = band[(abs(vectors[:, 2, 0]) > .93) & (values[:, 0] < .13 * values[:, 1])
                 & (distances[:, -1] < .38)]
-    pairs = cKDTree(flat * [1, 1, 3]).query_pairs(.25, output_type='ndarray')
-    edges = coo_matrix((np.ones(len(pairs)), pairs.T), shape=(len(flat), len(flat)))
+    below = points[(height > .15) & (height < .60)]
+    matches = _table_candidates(flat, below, plane, round_only=False)
+
+    # At range the local normals scatter. Check the known tabletop height
+    # relative to the floor, requiring both a narrow post and its circular rim.
+    level = points[np.abs(height - TOP_HEIGHT) < VOXEL]
+    for table in _table_candidates(level, below, plane, round_only=True):
+        if not any(math.hypot(table['x'] - m['x'], table['y'] - m['y']) < TOP_RADIUS for m in matches):
+            matches.append(table)
+    if not matches:
+        raise InsufficientTableScan('当前扫描中未找到小桌，请让雷达看到桌面和桌柱后重新匹配。')
+    if len(matches) > 1:
+        raise ValueError('当前扫描中有多张相似的小桌，无法确定目标。')
+    return matches[0]
+
+
+def _table_candidates(surface, below, plane, *, round_only):
+    pairs = cKDTree(surface * [1, 1, 3]).query_pairs(.25, output_type='ndarray')
+    edges = coo_matrix((np.ones(len(pairs)), pairs.T), shape=(len(surface), len(surface)))
     count, labels = connected_components(edges, directed=False)
     matches = []
-    below = points[(height > .15) & (height < .60)]
     for label in range(count):
-        top = flat[labels == label]
+        top = surface[labels == label]
         if len(top) < 14:
             continue
         axes = np.linalg.eigh(np.cov(top[:, :2].T))[1]
@@ -80,7 +97,7 @@ def match_table(frames):
             outline = center + TOP_RADIUS * np.column_stack((np.cos(angles), np.sin(angles)))
         else:
             # Preserve the observed outline for other supported tabletop shapes.
-            if length < .60 or not .50 <= width <= .95:
+            if round_only or length < .60 or not .50 <= width <= .95:
                 continue
             support = radius[radius < width / 2]
             if not len(support) or np.median(support) > width / 3:
@@ -90,11 +107,7 @@ def match_table(frames):
                             height=float(np.median(top[:, 2]) - center @ plane[:2] - plane[2]),
                             width=float(width), length=float(length),
                             outline=outline.tolist()))
-    if not matches:
-        raise InsufficientTableScan('当前扫描中未找到小桌，请让雷达看到桌面和桌柱后重新匹配。')
-    if len(matches) > 1:
-        raise ValueError('当前扫描中有多张相似的小桌，无法确定目标。')
-    return matches[0]
+    return matches
 
 
 ALIGNMENT_EDGE_DISTANCE = 1.0
