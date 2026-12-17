@@ -19,27 +19,37 @@
 
 定位成功后页面会结束等待提示并清除提交时的初始位姿标记。重定位和地图切换会清除旧轨迹及旧实时数据；点云按采集时间查询坐标变换。实时连接发送网关支持的 `ping` 保持连接，不发送速度或动作指令。发起导航及恢复执行前会重新读取官方定位状态；建图时不显示上一张地图为已加载，多点路线需在保存、加载地图并定位有效后执行。
 
-## 依赖和运行
+## 开发与发布
 
-本机已有 ROS 2 Humble、官方 RC HTTP/WebSocket 网关和 SLAM 导航包。Python 3.10 虚拟环境使用系统 numpy；额外依赖见 `requirements.txt`。TF 只读订阅使用系统 `rclpy`、`tf2_ros`，DDS 配置与机器人保持一致（domain 22、CycloneDDS、lo）。Playwright 仅用于开发验证，不参与服务运行。
+唯一源码仓库为 `/opt/bxi/navigation_web`，`~/code/bxi_navigation_web` 是它的软链接。用普通用户开发和提交。systemd 以 root 运行 `/opt/bxi/bin/navigation_web/start.sh`。运行目录由发布脚本生成，不在其中编辑代码或执行 Git 操作。重启服务只会重载已发布的版本。
+
+在源码目录按[验证](#验证)一节运行 pytest，核对并提交本次修改。导航、建图和抓取空闲时发布。
 
 ```bash
 cd /opt/bxi/navigation_web
-sudo /usr/bin/python3 -m venv --system-site-packages .venv
-sudo .venv/bin/pip install -c constraints.txt -r requirements.txt
-sudo install -m 644 bxi-navigation-web.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now bxi-navigation-web.service
+./deploy.py --check
+git log -1 --oneline
+./deploy.py HEAD
+./deploy.py --check
 ```
+
+- `--check` 只读核对运行目录与 `.deployed-commit` 对应的 Git 归档，包括文件内容、权限和符号链接。用 `git log "$(cat /opt/bxi/bin/navigation_web/.deployed-commit)"..HEAD --oneline` 查看待发布提交。
+- 发布只取指定提交。保留线上独立的 `.venv`，地图、配置和任务数据在运行目录外。发现现场差异时先备份、核对 Git 历史并将需要保留的修改合入源码，避免用同步命令直接覆盖。
+- 发布后只重启 `bxi-navigation-web.service`，检查网页接口、网关连接和原定位地图。失败时尝试恢复上一版。手动回退时用 `./deploy.py <提交号>` 指定已验证的旧提交。
+- 首次接管没有版本记录的现有服务时，先完整备份、复核差异。用 `./deploy.py --baseline <备份解压后的运行目录> HEAD`，脚本会比对原目录和备份。后续发布无需此选项。
+
+## 运行环境
+
+本机使用 ROS 2 Humble、官方 RC 网关和 SLAM 导航包。开发和运行分别使用带系统包的 Python 3.10 虚拟环境。运行依赖见 `requirements.txt`，Playwright 仅用于开发验证。ROS 使用 Domain 22、Cyclone DDS 和回环接口。
+
+依赖或服务文件变更时，单独更新运行环境或安装已核对的服务文件。可用以下命令查看实际生效的路径和日志。
 
 ```bash
-systemctl status bxi-navigation-web.service
+systemctl show bxi-navigation-web.service -p WorkingDirectory -p ExecStart
 sudo journalctl -u bxi-navigation-web.service -n 50
-sudo systemctl restart bxi-navigation-web.service
-sudo systemctl disable --now bxi-navigation-web.service
 ```
 
-网页和命令行工具 [client](client/README.md) 共用 `bxi_client.py`，各自保留原有 WebSocket 身份。抓取配置由现场单独提供，路径为 `/opt/bxi/config/grasp_web.json`，属主 root，权限 0640。抓取插件的 Python 依赖由环境提供，`constraints.txt` 记录了现场版本。
+网页和命令行工具 [client](client/README.md) 共用 `bxi_client.py`，各自保留原有 WebSocket 身份。抓取配置由现场单独提供，路径为 `/opt/bxi/config/grasp_web.json`，由 root 管理。抓取插件的 Python 依赖由环境提供，`constraints.txt` 记录了现场版本。
 
 服务读取 `/var/lib/bxi/binding.json` 签名访问 `127.0.0.1:8082` 和 `127.0.0.1:8081`；密钥不发给浏览器。官方地图从 `/var/lib/bxi/maps` 只读加载。上述文件只允许 root 访问，因此服务以 root 运行。默认监听局域网 8090，不内置账号登录；写请求使用同源会话令牌。
 

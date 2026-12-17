@@ -22,7 +22,7 @@ HTTP 部分只依赖 Python 标准库；WebSocket 使用本目录 `.venv` 中的
 在机器人本机运行，直接读取现有绑定文件，密钥不写入代码，也不打印：
 
 ```bash
-cd /opt/bxi/navigation_web/client
+cd /opt/bxi/bin/navigation_web/client
 sudo .venv/bin/python client.py status
 sudo .venv/bin/python client.py maps
 sudo .venv/bin/python client.py events --seconds 10
