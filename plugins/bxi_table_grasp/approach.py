@@ -22,7 +22,9 @@ FORWARD = .27
 RUNOUT = .096
 PERIOD = .05
 MAX_AGE = .2
-TOLERANCE = .10
+NEAR_LIMIT = TABLE_EDGE_DISTANCE - .10
+FAR_LIMIT = TABLE_EDGE_DISTANCE + .05
+STEP_DURATION = .85
 OBSTACLE_TIMEOUT = 30
 NEIGHBOR_RADIUS = .20
 CONFIG = Path(__file__).with_suffix(".yaml")
@@ -34,7 +36,7 @@ class Approach:
         self.stopped = None
         self.done = False
 
-    def update(self, stamp, distance, age, grounded):
+    def update(self, stamp, distance, age, grounded, step_end=None):
         self.history.append((stamp, distance))
         while len(self.history) > 1 and stamp - self.history[0][0] > .35:
             self.history.popleft()
@@ -42,7 +44,11 @@ class Approach:
         speed = max(0., (initial-distance)/(stamp-start)) if stamp > start else 0.
         # No low-speed tail: it can drop below the gait's stepping threshold.
         if self.stopped is None:
-            if distance > TABLE_EDGE_DISTANCE + RUNOUT + speed * (age + PERIOD/2):
+            if step_end is not None:
+                # Starting from rest has less runout than continuous walking.
+                if grounded and stamp + age < step_end and distance > TABLE_EDGE_DISTANCE:
+                    return FORWARD
+            elif distance > TABLE_EDGE_DISTANCE + RUNOUT + speed * (age + PERIOD/2):
                 return FORWARD
             self.stopped = stamp + age
         if (stamp - self.stopped >= .8 and grounded and stamp - start >= .25
@@ -56,6 +62,7 @@ class TableApproach:
 
     def __init__(self):
         config = yaml.safe_load(CONFIG.read_text())
+        self.step_end = None
         self.tolerance = radians(config["alignment_tolerance_deg"])
         # Once turning, aim near the center so rebound won't immediately retrigger a turn.
         self.turn_target = min(self.tolerance, radians(3))
@@ -78,8 +85,15 @@ class TableApproach:
                 self.stopped = stamp + age
                 self.phase = "正在停稳准备重新对准"
             else:
-                speed = self.drive.update(stamp, distance, age, grounded)
-                self.phase = "直线接近" if speed else "正在确认停稳"
+                speed = self.drive.update(stamp, distance, age, grounded, self.step_end)
+                if (self.drive.done and abs(error) <= self.tolerance
+                        and distance > FAR_LIMIT and self.step_end is None):
+                    self.step_end = stamp + age + STEP_DURATION
+                    self.drive = Approach()
+                    speed = FORWARD
+                self.phase = "正在确认停稳"
+                if speed:
+                    self.phase = "向前补走一步" if self.step_end is not None else "直线接近"
                 if self.drive.done:
                     self.drive = None
                     self.done = abs(error) <= self.tolerance
@@ -362,10 +376,9 @@ async def approach_table(node, plan, check_control, result, timeout):
                 continue
             velocity.publish(command)
             if controller.done:
-                low, high = TABLE_EDGE_DISTANCE - TOLERANCE, TABLE_EDGE_DISTANCE + TOLERANCE
-                if not low <= distance <= high:
+                if not NEAR_LIMIT <= distance <= FAR_LIMIT:
                     result["approach_warning"] = (
-                        f"停稳后距桌沿 {distance * 100:.1f} 厘米，超出 {low * 100:.0f}～{high * 100:.0f} 厘米范围，继续抓取")
+                        f"停稳后距桌沿 {distance * 100:.1f} 厘米，超出 {NEAR_LIMIT * 100:.0f}～{FAR_LIMIT * 100:.0f} 厘米范围，继续抓取")
                 return
         raise TimeoutError("等待靠桌点云、落脚反馈或到达超时")
     finally:

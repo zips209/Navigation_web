@@ -332,17 +332,38 @@ def test_latency_changes_braking_and_zero_latches_until_stable_landing():
     assert late.done
 
 
-@pytest.mark.parametrize("distance, warning", [(.19, True), (.20, False), (.38, False), (.40, False), (.41, True)])
+@pytest.mark.parametrize("distance, warning", [(.19, True), (.20, False), (.35, False), (.351, True), (.41, True)])
 def test_stop_outside_range_warns_and_finishes(monkeypatch, approach_io, distance, warning):
     io = approach_io
     monkeypatch.setattr("plugins.bxi_table_grasp.approach.TableScene", Mock(return_value=scene()))
     monkeypatch.setattr("plugins.bxi_table_grasp.approach.imu_edge_distance",
                         lambda *_: .30 if io.now < 1200 else distance)
-    io.run((stamp, stamp + 30, 0) for stamp in range(1000, 2300, 50))
+    io.run((stamp, stamp + 30, 0) for stamp in range(1000, 4500, 50))
+    speeds = [c.args[0].linear.x for c in io.velocity.publish.call_args_list]
+    if distance > .35:
+        assert 16 <= speeds.count(.27) <= 18
+        assert io.now >= 3500
+    else:
+        assert not any(speeds)
     assert io.result["edge_distance"] == distance
     assert ("approach_warning" in io.result) == warning
     if warning:
-        assert "超出 20～40 厘米范围" in io.result["approach_warning"]
+        assert "超出 20～35 厘米范围" in io.result["approach_warning"]
+
+
+@pytest.mark.parametrize("distance, grounded", [(.33, False), (.30, True)])
+def test_single_correction_brakes_on_lift_or_target_and_settles(distance, grounded):
+    drive = TableApproach()
+    for t in np.arange(0., .9, .05):
+        assert drive.update(t, .3737, 0., .03, True) == (0., 0.)
+    assert drive.update(.9, .3737, 0., .03, True) == (.27, 0.)
+    assert drive.phase == "向前补走一步"
+    assert drive.update(.95, distance, 0., .03, grounded) == (0., 0.)
+    for t in np.arange(1., 1.8, .05):
+        assert drive.update(t, .31, 0., .03, True) == (0., 0.)
+        assert not drive.done
+    assert drive.update(1.8, .31, 0., .03, True) == (0., 0.)
+    assert drive.done
 
 
 @pytest.mark.skipif(not (PREFIX / "share/bxi_example_py_elf3").exists(), reason="ELF3 assets unavailable")
