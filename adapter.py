@@ -268,6 +268,12 @@ class Adapter:
                     self.pause_feedback.pop('nav',None)
             self.stop.wait(1)
 
+    def _cloud_transforms(self):
+        if self._tf is None:
+            from transforms import FrameTransforms
+            self._tf=FrameTransforms()
+        return self._tf
+
     def receive(self,event):
         kind=event.get('type','');p=event.get('payload',{})
         if not isinstance(p,dict):return
@@ -304,16 +310,8 @@ class Adapter:
                 source=p.get('frame_id','map')
                 target='odom' if self.runtime.get('current_mode')=='new_mapping' else 'map'
                 if source!=target:
-                    if self._tf is None:
-                        from transforms import FrameTransforms
-                        self._tf=FrameTransforms()
-                    xyz=self._tf.transform(xyz,source,target,stamp_ms=p.get('stamp_ms'))
+                    xyz=self._cloud_transforms().transform(xyz,source,target,stamp_ms=p.get('stamp_ms'))
                     if xyz is None:return
-                capture=self.demo_capture
-                stamp=p.get('stamp_ms',0)
-                if (capture is not None and capture['frames'] is not None and stamp > capture['start_ms']
-                        and p.get('frame_id') and len(xyz) and stamp not in capture['frames']):
-                    capture['frames'][stamp]=xyz
                 self.live=xyz.astype(float).round(4).tolist();self.cloud_version+=1
                 self._notify_motion()
             elif kind=='nav.map':
@@ -508,11 +506,16 @@ class Adapter:
         self.require_localized(identifier)
         if not identifier or robot is None:
             raise ValueError('正在等待机器人在当前地图中的定位。')
-        # The gateway publishes registered scans at 2 Hz. Collect only scans
-        # acquired after this request, before the preview's ground filtering.
-        start_ms = int(time.time() * 1000)
-        capture = dict(start_ms=start_ms, frames={}, extending=False, head_phase='')
+        # Use the full registered stream for matching. nav.cloud is throttled for preview.
+        capture = dict(start_ms=int(time.time() * 1000), frames={}, extending=False, head_phase='')
+        def receive_frame(stamp, xyz):
+            with self.lock:
+                if self.demo_capture is capture and capture['frames'] is not None and stamp > capture['start_ms']:
+                    capture['frames'].setdefault(stamp, xyz)
+
         with self.lock:
+            tf = self._cloud_transforms()
+            subscription = tf.subscribe_registered(receive_frame)
             self.demo_capture = capture
         try:
             def can_sweep():
@@ -524,18 +527,7 @@ class Adapter:
                     capture['head_phase']='向右扫视' if yaw>0 else '转回正前方' if yaw<0 else '已回正'
                     if yaw==0:
                         sweep_end_ms=int(time.time()*1000)
-            epoch=self._estop_epoch
-            sweep_start_ms=sweep_end_ms=None
-            for attempt in range(2):
-                if attempt==0:
-                    self.scan_cancel.wait(3.)
-                elif self.head_scan and can_sweep():
-                    sweep_start_ms=int(time.time()*1000)
-                    with self.lock:capture['head_phase']='向左扫视'
-                    self.head_scan.sweep(can_sweep, reached, finished=self.scan_cancel.is_set)
-                else:
-                    self.scan_cancel.wait(7.)
-
+            def match_capture():
                 with self.lock:
                     if self.scan_cancel.is_set():
                         raise ValueError('桌面扫描已取消。')
@@ -545,14 +537,35 @@ class Adapter:
                 if sweep_end_ms is not None:
                     sweep_count=sum(sweep_start_ms <= stamp <= sweep_end_ms for stamp in frames)
                     self.note(f'本轮匹配使用 {len(frames)} 帧，其中 {sweep_count} 帧采于转头扫视期间。')
+                return match_table(list(frames.values())), max(frames)
+
+            epoch=self._estop_epoch
+            sweep_start_ms=None
+            for scan in range(2):
+                sweep_end_ms=None
+                self.scan_cancel.wait(3.)
                 try:
-                    table = match_table(list(frames.values()))
+                    table, scan_ms = match_capture()
                     break
                 except InsufficientTableScan:
-                    if capture['extending']:
+                    with self.lock:
+                        capture.update(extending=True, head_phase='')
+                if self.head_scan and can_sweep():
+                    sweep_start_ms=int(time.time()*1000)
+                    with self.lock:capture['head_phase']='向左扫视'
+                    self.head_scan.sweep(can_sweep, reached, finished=self.scan_cancel.is_set)
+                else:
+                    self.scan_cancel.wait(7.)
+                try:
+                    table, scan_ms = match_capture()
+                    break
+                except InsufficientTableScan:
+                    if scan == 1:
                         raise
                     with self.lock:
-                        capture['extending'] = True
+                        capture.update(start_ms=int(time.time()*1000), frames={}, extending=False,
+                                       head_phase='未找到小桌，正在重新扫描')
+                    self.note('首轮补扫后未找到小桌，自动重试一次。')
             with self.lock:capture['frames']=None
             if sweep_start_ms is not None:
                 with self.lock:
@@ -574,11 +587,12 @@ class Adapter:
                         or self.runtime.get('active_map_id') != identifier):
                     raise ValueError('定位已变化，请重新生成桌前目标。')
                 self.demo_plan = dict(id=uuid.uuid4().hex, map_id=identifier, table=table, alignment=alignment, goal=goal,
-                                      imu_edge_distance=edge_distance, footprint=footprint, scan_ms=max(frames))
+                                      imu_edge_distance=edge_distance, footprint=footprint, scan_ms=scan_ms)
                 return self.demo_plan
         finally:
             with self.lock:
                 self.demo_capture = None
+            tf.node.destroy_subscription(subscription)
 
     def start_navigation(self,op,args):
         with self.lock:

@@ -136,7 +136,72 @@ def test_match_table_uses_the_present_table_and_handles_ambiguous_scans():
         match_table([floor, table, table + [2, 1, 0]])
 
 
-def test_rescan_updates_preview_and_dispatch_uses_it_without_scanning(tmp_path, monkeypatch):
+@pytest.mark.parametrize('visible_from', [.08, .30])
+def test_partial_round_top_uses_post_axis_and_restores_unseen_edge(visible_from):
+    from demo_table import match_table, InsufficientTableScan
+
+    x, y = np.mgrid[-3:3:.09, -3:3:.09]
+    floor = np.column_stack([x.ravel(), y.ravel(), np.zeros(x.size)])
+    x, y = np.mgrid[-.4:.41:.025, visible_from:.41:.025]
+    visible = x*x + y*y <= .40**2
+    top = np.column_stack([x[visible], y[visible], np.full(visible.sum(), .75)])
+    angle, z = np.mgrid[0:2*math.pi:.4, .1:.66:.04]
+    post = np.column_stack([.026*np.cos(angle.ravel()), .026*np.sin(angle.ravel()), z.ravel()])
+    table = np.vstack([top, post])
+    result = match_table([floor, table + [1., -1., 0.]])
+    assert (result['x'], result['y']) == pytest.approx((1., -1.), abs=.02)
+    assert result['width'] == result['length'] == pytest.approx(.8)
+    assert imu_edge_distance(result['outline'], np.array([1., -2.])) == pytest.approx(.6, abs=.02)
+    with pytest.raises(InsufficientTableScan):
+        match_table([floor, top])
+    with pytest.raises(InsufficientTableScan):
+        match_table([floor, top, post + [.25, 0., 0.]])
+    with pytest.raises(ValueError, match='多张'):
+        match_table([floor, table, table + [2., 1., 0.]])
+
+
+@pytest.fixture
+def registered_cloud():
+    from types import SimpleNamespace
+    stream = SimpleNamespace(receive=None)
+    def subscribe(receive):
+        assert stream.receive is None
+        stream.receive = receive
+        return receive
+    def destroy(subscription):
+        assert subscription is stream.receive
+        stream.receive = None
+    stream.subscribe_registered = subscribe
+    stream.node = SimpleNamespace(destroy_subscription=destroy)
+    yield stream
+    assert stream.receive is None
+
+
+def test_registered_cloud_uses_acquisition_time_and_map_frame(monkeypatch):
+    from types import SimpleNamespace
+    from transforms import FrameTransforms
+
+    tf = FrameTransforms.__new__(FrameTransforms)
+    tf.node = SimpleNamespace(create_subscription=lambda msg, topic, callback, qos: (topic, callback))
+    monkeypatch.setitem(sys.modules, 'rclpy.qos', SimpleNamespace(qos_profile_sensor_data=object()))
+    monkeypatch.setitem(sys.modules, 'sensor_msgs.msg', SimpleNamespace(PointCloud2=object()))
+    def read_xyz(msg, field_names):
+        assert field_names == ['x', 'y', 'z']
+        return np.array([[1., 2., 3.], [np.nan, 0., 0.]])
+    monkeypatch.setitem(sys.modules, 'sensor_msgs_py.point_cloud2', SimpleNamespace(read_points_numpy=read_xyz))
+    def transform(points, source, target, stamp_ms):
+        assert (source, target, stamp_ms) == ('odom', 'map', 1234)
+        return points + [10, 20, 0]
+    tf.transform = transform
+    frames = {}
+    topic, callback = tf.subscribe_registered(frames.__setitem__)
+    assert topic == '/cloud_registered'
+    stamp = SimpleNamespace(sec=1, nanosec=234567890)
+    callback(SimpleNamespace(header=SimpleNamespace(frame_id='odom', stamp=stamp)))
+    np.testing.assert_array_equal(frames[1234], [[11., 22., 3.]])
+
+
+def test_rescan_updates_preview_and_dispatch_uses_it_without_scanning(tmp_path, monkeypatch, registered_cloud):
     import base64
     import gzip
     import numpy as np
@@ -147,23 +212,22 @@ def test_rescan_updates_preview_and_dispatch_uses_it_without_scanning(tmp_path, 
 
     robot = Robot()
     adapter = Adapter(robot, tmp_path/'data', tmp_path/'maps')
+    adapter._tf = registered_cloud
     adapter.refresh()
     adapter.pose = dict(x=0, y=0, yaw=0)
     adapter.demo_planner = SimpleNamespace(plan=lambda x, y, yaw, *, start: (x, y), footprint=lambda: FOOTPRINT)
     locations = iter([1., 4.])
 
-    def send_cloud(x, stamp):
-        points = np.array([[x, 0, .75]], dtype='<f4')
-        adapter.receive(dict(type='nav.cloud', payload=dict(
-            xyz_b64=base64.b64encode(gzip.compress(points.tobytes())).decode(),
-            frame_id='map', stamp_ms=stamp)))
-
     def collect(_seconds):
         start = adapter.demo_capture['start_ms']
-        send_cloud(99., start-1)
-        x = next(locations)
-        if x is not None:
-            send_cloud(x, start+1)
+        points = np.array([[99., 0, .75]], dtype='<f4')
+        registered_cloud.receive(start-1, points)
+        adapter.receive(dict(type='nav.cloud', payload=dict(
+            xyz_b64=base64.b64encode(gzip.compress(points.tobytes())).decode(),
+            frame_id='map', stamp_ms=start+2)))
+        assert adapter.live == points.tolist()
+        registered_cloud.receive(start+1, np.array([[next(locations), 0, .75]]))
+        registered_cloud.receive(start+1, points)
 
     def recognize(frames):
         if not frames:
@@ -187,20 +251,21 @@ def test_rescan_updates_preview_and_dispatch_uses_it_without_scanning(tmp_path, 
     assert goals == [executed['alignment']]
 
 
-def test_extra_scans_only_after_insufficient_geometry(tmp_path, monkeypatch):
+def test_extra_scans_only_after_insufficient_geometry(tmp_path, monkeypatch, registered_cloud):
     import demo_table
     from adapter import Adapter
     from test_adapter import Robot
     from types import SimpleNamespace
 
     adapter = Adapter(Robot(), tmp_path/'data', tmp_path/'maps')
+    adapter._tf = registered_cloud
     adapter.refresh()
     adapter.pose = dict(x=0, y=0, yaw=0)
     adapter.demo_planner = SimpleNamespace(footprint=lambda: FOOTPRINT, plan=lambda x, y, yaw, *, start: (x,y))
     waits = []
     def collect(seconds):
         waits.append(seconds)
-        adapter.demo_capture['frames'][len(waits)] = np.array([[1., 0., .75]])
+        registered_cloud.receive(adapter.demo_capture['start_ms']+len(waits), np.array([[1., 0., .75]]))
     def recognize(frames):
         if len(frames) == 1:
             raise demo_table.InsufficientTableScan('稀疏')
@@ -295,9 +360,8 @@ def test_scan_slews_yaw_only_and_returns_to_center(monkeypatch):
     assert sent[-1] == pytest.approx(0.) and not hasattr(scan.node, 'publisher')
 
 
-def test_table_match_receives_clouds_between_head_turnarounds(tmp_path, monkeypatch):
-    import base64
-    import gzip
+@pytest.mark.parametrize('success_at', [2, 3, 4, None])
+def test_table_match_receives_clouds_between_head_turnarounds(tmp_path, monkeypatch, registered_cloud, success_at):
     import time
     from types import SimpleNamespace
     import demo_table
@@ -305,6 +369,7 @@ def test_table_match_receives_clouds_between_head_turnarounds(tmp_path, monkeypa
     from test_adapter import Robot
 
     adapter = Adapter(Robot(), tmp_path/'data', tmp_path/'maps')
+    adapter._tf = registered_cloud
     adapter.refresh()
     adapter.pose = dict(x=0, y=0, yaw=0)
     adapter.ws_connected = True
@@ -312,12 +377,15 @@ def test_table_match_receives_clouds_between_head_turnarounds(tmp_path, monkeypa
     adapter.demo_planner = SimpleNamespace(footprint=lambda: FOOTPRINT, plan=lambda x, y, yaw, *, start: (x,y))
     clock = [time.time()]
     monkeypatch.setattr(time, 'time', lambda: clock[0])
+    sent = []
     def frame_after(delay):
         clock[0] += delay
-        point = np.array([[1., 0., .75]], dtype='<f4')
-        adapter.receive(dict(type='nav.cloud', payload=dict(
-            xyz_b64=base64.b64encode(gzip.compress(point.tobytes())).decode(),
-            frame_id='map', stamp_ms=int(clock[0]*1000))))
+        point = np.array([[len(sent)+1, 0., .75]], dtype='<f4')
+        if len(sent) == 4:
+            assert not adapter.demo_capture['extending']
+            registered_cloud.receive(sent[-1], np.array([[99., 0., .75]]))
+        sent.append(int(clock[0]*1000))
+        registered_cloud.receive(int(clock[0]*1000), point)
     def sweep(allowed, reached, *, finished):
         assert allowed()
         for target in (1., -1., 0.):
@@ -326,24 +394,32 @@ def test_table_match_receives_clouds_between_head_turnarounds(tmp_path, monkeypa
         adapter.pose_received=time.monotonic()
     calls = []
     def recognize(frames):
-        calls.append(len(frames))
-        if len(frames)==1:
+        calls.append([p[0, 0] for p in frames])
+        if len(calls) != success_at:
             raise demo_table.InsufficientTableScan('稀疏')
         return dict(x=1., y=0., outline=[[.6,-.3],[1.4,-.3],[1.4,.3],[.6,.3]])
     adapter.head_scan = SimpleNamespace(sweep=sweep)
     monkeypatch.setattr(adapter.scan_cancel, 'wait', frame_after)
     monkeypatch.setattr(demo_table, 'match_table', recognize)
-    adapter.command('demo_plan', {})
-    assert calls == [1, 4]
+    if success_at is None:
+        with pytest.raises(demo_table.InsufficientTableScan, match='稀疏'):
+            adapter.command('demo_plan', {})
+        assert adapter.demo_plan is None
+    else:
+        plan = adapter.command('demo_plan', {})['demo_plan']
+        assert plan['scan_ms'] == sent[-1]
+    assert calls == [[1], [1, 2, 3, 4], [5], [5, 6, 7, 8]][:success_at]
+    assert sum('自动重试' in e['message'] for e in adapter.events) == int(success_at != 2)
 
 
-def test_stop_services_interrupts_table_capture(tmp_path, monkeypatch):
+def test_stop_services_interrupts_table_capture(tmp_path, registered_cloud, monkeypatch):
     import threading
     from concurrent.futures import ThreadPoolExecutor
     from adapter import Adapter
     from test_adapter import Robot
 
     adapter = Adapter(Robot(), tmp_path)
+    adapter._tf = registered_cloud
     adapter.refresh()
     adapter.pose = dict(x=0, y=0, yaw=0)
     capturing = threading.Event()

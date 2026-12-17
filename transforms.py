@@ -16,6 +16,23 @@ class FrameTransforms:
         self.executor=SingleThreadedExecutor(context=self.context);self.executor.add_node(self.node)
         threading.Thread(target=self.executor.spin,daemon=True).start()
 
+    def subscribe_registered(self, receive):
+        from rclpy.qos import qos_profile_sensor_data
+        from sensor_msgs.msg import PointCloud2
+        from sensor_msgs_py.point_cloud2 import read_points_numpy
+
+        def on_cloud(msg):
+            stamp = msg.header.stamp.sec * 1000 + msg.header.stamp.nanosec // 1000000
+            xyz = read_points_numpy(msg, field_names=['x', 'y', 'z'])
+            xyz = xyz[np.isfinite(xyz).all(axis=1)]
+            if msg.header.frame_id != 'map':
+                xyz = self.transform(xyz, msg.header.frame_id, 'map', stamp_ms=stamp)
+            if xyz is not None and len(xyz):
+                receive(stamp, xyz)
+
+        return self.node.create_subscription(
+            PointCloud2, '/cloud_registered', on_cloud, qos_profile_sensor_data)
+
     def transform(self,points,source,target,stamp_ms=None):
         from rclpy.time import Time
         from tf2_ros import TransformException

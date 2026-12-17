@@ -12,8 +12,27 @@ from scipy.spatial import ConvexHull, cKDTree
 from ground import floor_plane
 
 
+# Geometry of merged_80x75.glb, in metres. The post tapers below the top.
+TOP_RADIUS = .40
+POST_RADIUS = .036
+VOXEL = .03
+
+
 class InsufficientTableScan(ValueError):
     """More views of the current scene may resolve this match."""
+
+
+def _round_table_center(top, support):
+    # A partial scan biases the tabletop mean toward the visible edge.
+    # Locate the narrow vertical post and check the rim around its axis.
+    if not len(support) or np.ptp(support[:, 2]) < 2 * POST_RADIUS:
+        return None
+    center = np.median(support[:, :2], axis=0)
+    if np.median(np.linalg.norm(support[:, :2] - center, axis=1)) > POST_RADIUS:
+        return None
+    radii = np.linalg.norm(top[:, :2] - center, axis=1)
+    if abs(np.quantile(radii, .95) - TOP_RADIUS) <= VOXEL:
+        return center
 
 
 def match_table(frames):
@@ -21,13 +40,13 @@ def match_table(frames):
         raise ValueError('本次未收到已对齐的实时雷达点云，请检查雷达和定位。')
     points = np.concatenate(frames)
     # A voxel gets one vote even when many scans observe the same surface.
-    _, keep = np.unique(np.floor(points / .03).astype(np.int32), axis=0, return_index=True)
+    _, keep = np.unique(np.floor(points / VOXEL).astype(np.int32), axis=0, return_index=True)
     points = points[np.sort(keep)]
     plane = floor_plane(points)
     if plane is None:
         raise InsufficientTableScan('这次扫描未识别出地面，请让雷达同时看到地面和小桌。')
     height = points[:, 2] - (points[:, :2] @ plane[:2] + plane[2])
-    # The observed top is about 0.75 m high and 0.7 x 0.8 m across.
+    # The observed top is about 0.75 m high.
     band = points[(height > .65) & (height < .85)]
     if len(band) < 14:
         raise InsufficientTableScan('当前扫描中未匹配到小桌台面。')
@@ -41,23 +60,36 @@ def match_table(frames):
     edges = coo_matrix((np.ones(len(pairs)), pairs.T), shape=(len(flat), len(flat)))
     count, labels = connected_components(edges, directed=False)
     matches = []
+    below = points[(height > .15) & (height < .60)]
     for label in range(count):
         top = flat[labels == label]
         if len(top) < 14:
             continue
         axes = np.linalg.eigh(np.cov(top[:, :2].T))[1]
         width, length = np.sort(np.ptp(top[:, :2] @ axes, axis=0))
-        if not (.50 <= width <= .95 and .60 <= length <= 1.05):
+        if length > 1.05:
             continue
+        # A visible arc can be shorter than the minimum span of a full table.
         center = top[:, :2].mean(axis=0)
-        radius = np.linalg.norm(points[:, :2] - center, axis=1)
-        support = radius[(radius < width / 2) & (height > .15) & (height < .60)]
-        if not len(support) or np.median(support) > width / 3:
-            continue
+        radius = np.linalg.norm(below[:, :2] - center, axis=1)
+        post = _round_table_center(top, below[radius < TOP_RADIUS])
+        if post is not None:
+            center = post
+            width = length = 2 * TOP_RADIUS
+            angles = np.linspace(0, 2 * np.pi, 96, endpoint=False)
+            outline = center + TOP_RADIUS * np.column_stack((np.cos(angles), np.sin(angles)))
+        else:
+            # Preserve the observed outline for other supported tabletop shapes.
+            if length < .60 or not .50 <= width <= .95:
+                continue
+            support = radius[radius < width / 2]
+            if not len(support) or np.median(support) > width / 3:
+                continue
+            outline = top[ConvexHull(top[:, :2]).vertices, :2]
         matches.append(dict(x=float(center[0]), y=float(center[1]),
                             height=float(np.median(top[:, 2]) - center @ plane[:2] - plane[2]),
                             width=float(width), length=float(length),
-                            outline=top[ConvexHull(top[:, :2]).vertices, :2].tolist()))
+                            outline=outline.tolist()))
     if not matches:
         raise InsufficientTableScan('当前扫描中未找到小桌，请让雷达看到桌面和桌柱后重新匹配。')
     if len(matches) > 1:
