@@ -1,7 +1,11 @@
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import numpy as np
 import pytest
 
-from plugins.bxi_table_grasp.approach import Approach, TableScene
+from plugins.bxi_table_grasp.approach import Approach, TableApproach, TableScene, approach_table
 from tools.motion_probe import Elf3Simulation, PREFIX
 
 
@@ -16,22 +20,109 @@ def scene(reference=(), edge=1.):
 def test_confirm_rim_before_driving():
     with pytest.raises(RuntimeError, match="计划桌沿"):
         scene(edge=1.12)
+    with pytest.raises(RuntimeError, match="通道有障碍"):
+        scene(reference=[[.7, .1, .5]])
 
 
 @pytest.mark.parametrize("sign", [-1, 1])
-def test_heading_tolerance_uses_initial_distance(tmp_path, monkeypatch, sign):
+def test_turn_settle_and_realign(tmp_path, monkeypatch, sign):
     config = tmp_path / "approach.yaml"
-    config.write_text("heading_tolerance_deg: 10\n")
+    config.write_text("heading_tolerance_deg: 10\nalignment_tolerance_deg: 2\n")
     monkeypatch.setattr("plugins.bxi_table_grasp.approach.CONFIG", config)
     table = scene()
-    heading = np.deg2rad(sign * 10)
-    table.check_heading(np.zeros(2), heading)
-    table.check_heading(.6 * np.array([np.cos(heading), np.sin(heading)]), heading)
-    with pytest.raises(RuntimeError, match="偏离桌心"):
-        table.check_heading(np.zeros(2), np.deg2rad(sign * 10.1))
-    config.write_text("heading_tolerance_deg: 8\n")
-    with pytest.raises(RuntimeError, match="偏离桌心"):
-        scene().check_heading(np.zeros(2), heading)
+    controller = TableApproach()
+
+    def update(t, offset, grounded=True):
+        error = table.heading_error(np.zeros(2), 2*np.pi - np.deg2rad(sign * offset))
+        return controller.update(t, 1., error, .08, grounded)
+
+    assert update(0., 18, False) == (0., 0.)
+    assert update(.1, 18) == (0., sign * .8)
+    assert update(.4, 7) == (0., sign * .8)
+    assert update(.6, -.5) == (0., 0.)
+    for t in np.arange(.65, 1.65, .05):
+        assert update(t, 1, False) == (0., 0.)
+    assert update(1.65, 1) == (0., 0.)
+    assert update(1.7, 8) == (.27, 0.)
+    assert update(1.75, 11) == (0., 0.)
+    for t in np.arange(1.8, 2.6, .05):
+        assert update(t, 11) == (0., 0.)
+    assert update(2.65, 11)[1] * sign > 0
+
+
+def test_turn_pulse_stops_and_rechecks_when_pose_does_not_change():
+    controller = TableApproach()
+    error = np.deg2rad(5)
+    assert controller.update(0., 1., error, .1, True) == (0., .4)
+    assert controller.update(.5, 1., error, .1, True) == (0., 0.)
+    for stamp in np.arange(.55, 1.4, .05):
+        assert controller.update(stamp, 1., error, .1, True) == (0., 0.)
+    assert controller.update(1.45, 1., error, .1, True) == (0., .4)
+
+
+def test_arrival_rechecks_heading_after_forward_stop():
+    controller = TableApproach()
+    controller.update(0., 1., 0., .1, True)
+    assert controller.update(.05, 1., 0., .1, True) == (.27, 0.)
+    for stamp in np.arange(.1, 1.05, .05):
+        assert controller.update(stamp, .30, .1, .1, True) == (0., 0.)
+    assert not controller.done
+    assert controller.update(1.05, .30, .1, .1, True)[1] > 0
+
+
+def test_slow_initialization_discards_buffered_clouds_but_live_timeout_still_stops(monkeypatch):
+    from geometry_msgs.msg import TransformStamped
+    from rclpy.time import Time
+    from sensor_msgs.msg import PointCloud2
+    from plugins.bxi_table_grasp import approach
+
+    node = Mock()
+    callbacks = {}
+    node.create_subscription.side_effect = lambda _, topic, cb, qos: callbacks.update({topic: cb})
+    scan, velocity = Mock(), Mock()
+    node.create_publisher.side_effect = [scan, velocity]
+    transform = TransformStamped()
+    transform.transform.rotation.w = 1.
+    monkeypatch.setattr("tf2_ros.Buffer", lambda: Mock(lookup_transform=Mock(return_value=transform)))
+    monkeypatch.setattr("tf2_ros.TransformListener", Mock())
+    monkeypatch.setattr(approach, "StepFeedback", Mock())
+    monkeypatch.setattr("sensor_msgs_py.point_cloud2.read_points_numpy",
+                        lambda *a, **kw: np.array([[2., 0., .75]]))
+    clock = node.get_clock()
+    now = 0
+    clock.now.side_effect = lambda: Time(nanoseconds=now * 1_000_000)
+    table = scene()
+
+    def build(*args):
+        nonlocal now
+        now += 350  # Simulate synchronous initialization on a frame already 80 ms old.
+        return table
+
+    monkeypatch.setattr(approach, "TableScene", build)
+    # Initialization ends at 2430 ms. Even the queued 2400 ms frame must be skipped.
+    frames = iter([(1000, 1080), (2000, 2080), (2400, 2480), (2450, 2530),
+                   (2500, 2580), (2550, 2630), (2550, 2751)])
+
+    async def feed(delay):
+        nonlocal now
+        if delay == .1:  # Shutdown after the final zero.
+            return
+        stamp, now = next(frames)
+        msg = PointCloud2()
+        msg.header.frame_id = "odom"
+        msg.header.stamp = Time(nanoseconds=stamp * 1_000_000).to_msg()
+        callbacks["/cloud_registered"](msg)
+        if stamp >= 2500:
+            callbacks[approach.APPROACH_STATUS](SimpleNamespace(data=0))
+
+    plan = dict(table=dict(outline=table.outline.tolist(), x=1.4, y=0.))
+    monkeypatch.setattr(approach.asyncio, "sleep", feed)
+    with pytest.raises(RuntimeError, match="200 毫秒"):
+        asyncio.run(approach_table(node, plan, lambda: None, {}, 3.))
+    stamps = [Time.from_msg(c.args[0].header.stamp).nanoseconds // 1_000_000
+              for c in scan.publish.call_args_list]
+    assert stamps == [2450, 2500, 2550]
+    assert [c.args[0].linear.x for c in velocity.publish.call_args_list] == [0., 0., .27, 0.]
 
 
 def test_private_scan_recognizes_table_plane_without_hiding_new_obstacles():
@@ -79,28 +170,40 @@ def test_stop_outside_grasp_range_is_not_arrival():
 
 
 @pytest.mark.skipif(not (PREFIX / "share/bxi_example_py_elf3").exists(), reason="ELF3 assets unavailable")
-@pytest.mark.parametrize("start, delay_ms", [(.85, 76), (1., 60), (1.15, 120)])
-def test_delayed_elf3_closed_loop(start, delay_ms):
+@pytest.mark.parametrize("start, delay_ms, angle", [
+    (.85, 76, 0), (1., 60, 0), (1.15, 120, 0), (1., 100, 18), (1., 80, -16)])
+def test_delayed_elf3_closed_loop(start, delay_ms, angle):
     pytest.importorskip("mujoco")
     pytest.importorskip("onnxruntime")
     sim = Elf3Simulation()
-    drive = Approach()
+    drive = TableApproach() if angle else Approach()
     command = np.zeros(3, np.float32)
-    speed = 0.
+    speed = turn = 0.
     samples = []
-    for i, (t, pos, _, _) in enumerate(sim.samples(command, 7000, 2000, reference_site="head_lidar_mount")):
+    errors = []
+    for i, (t, pos, heading, _) in enumerate(sim.samples(command, 35000 if angle else 7000, 2000,
+                                                       reference_site="head_lidar_mount")):
         if i == 0:
-            center = pos + [start + .4, 0.]
+            bearing = heading + np.deg2rad(angle) if angle else 0.
+            center = pos + (start + .4) * np.array([np.cos(bearing), np.sin(bearing)])
         samples.append(np.linalg.norm(center - pos) - .4)
+        errors.append(np.arctan2(*(center - pos)[::-1]) - heading)
         # MuJoCo integrates every 2 ms, lidar delivers every 50 ms.
         if i % 25 == 0 and i*2 >= delay_ms:
             distance = samples[i-delay_ms//2]
-            speed = drive.update(t-delay_ms/1000, distance, delay_ms/1000, True)
+            if angle:
+                speed, turn = drive.update(t-delay_ms/1000, distance, errors[i-delay_ms//2], delay_ms/1000, True)
+                assert not (speed and turn)
+            else:
+                speed = drive.update(t-delay_ms/1000, distance, delay_ms/1000, True)
             if drive.done:
                 break
         if i % 10 == 0:
             # 50 Hz gateway, normalized positive x and 8/s slew, immediate zero.
             command[0] = min(speed/1.2, command[0]+.16)
-    assert drive.done and speed == 0.
+            command[2] = np.clip(turn, command[2]-.16, command[2]+.16) if turn else 0.
+    assert drive.done and speed == turn == 0.
+    if angle:
+        assert abs(errors[-1]) <= drive.tolerance
     assert min(samples) >= .25
     assert samples[-1] == pytest.approx(.30, abs=.05)

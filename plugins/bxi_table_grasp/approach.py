@@ -1,7 +1,7 @@
-"""Final straight approach in odom after Nav2 has aligned the robot."""
+"""Align with the table and approach it in odom after Nav2 arrives."""
 import asyncio
 from collections import deque
-from math import pi, radians, sin
+from math import atan2, copysign, degrees, pi, radians
 from pathlib import Path
 import time
 
@@ -49,13 +49,77 @@ class Approach:
         return 0.
 
 
+class TableApproach:
+    """Turn, settle, walk straight and recheck against the same table center."""
+
+    def __init__(self):
+        config = yaml.safe_load(CONFIG.read_text())
+        self.tolerance = radians(config["alignment_tolerance_deg"])
+        self.realign = radians(config["heading_tolerance_deg"])
+        self.drive = None
+        self.turn = 0.
+        self.rebound = 0.
+        self.stopped = None
+        self.history = deque()
+        self.done = False
+        self.phase = "正在对准桌心"
+
+    def update(self, stamp, distance, error, age, grounded):
+        if self.drive is not None:
+            if self.drive.stopped is None and abs(error) > self.realign:
+                self.drive = None
+                self.stopped = stamp + age
+                self.phase = "正在停稳准备重新对准"
+            else:
+                speed = self.drive.update(stamp, distance, age, grounded)
+                self.phase = "直线接近" if speed else "正在确认停稳"
+                if self.drive.done:
+                    self.drive = None
+                    self.done = abs(error) <= self.tolerance
+                return speed, 0.
+
+        if self.stopped is not None:
+            self.history.append((stamp, error))
+            while stamp - self.history[0][0] > .35:
+                self.history.popleft()
+            if (stamp - self.stopped < .8 or not grounded or stamp - self.history[0][0] < .25
+                    or np.ptp([e for _, e in self.history]) > radians(1)):
+                return 0., 0.
+            # A short turn can twist the torso without fully turning the feet.
+            # Compensate only for measured spring-back on a same-direction retry.
+            if self.turn * error > 0:
+                self.rebound = copysign(min(self.realign, max(0., abs(error) - self.stop_error)), error)
+            self.turn = 0.
+            self.stopped = None
+            self.history.clear()
+
+        if not self.turn:
+            if not grounded:
+                return 0., 0.
+            if abs(error) <= self.tolerance:
+                self.rebound = 0.
+                self.drive = Approach()
+                self.phase = "已对准桌心"
+                return 0., 0.
+            self.phase = "正在对准桌心"
+            # Gateway yaw is 1:1. Bound each pulse even when the feet don't turn.
+            angle = abs(error + self.rebound)
+            self.turn = copysign(min(.8, max(.4, 4 * angle)), error)
+            self.turn_end = stamp + age + min(1., 2 * angle / abs(self.turn))
+        elif (stamp + age >= self.turn_end
+              or (error + self.rebound) * copysign(1., self.turn) <= self.tolerance / 2):
+            self.stopped = stamp + age
+            self.stop_error = error * copysign(1., self.turn)
+            self.rebound = 0.
+            self.phase = "正在复核转向落脚"
+            return 0., 0.
+        return 0., self.turn
+
+
 class TableScene:
     def __init__(self, plan, geometry, points, position):
         self.outline = geometry[:-1, :2]
         self.center = geometry[-1, :2]
-        tolerance = yaml.safe_load(CONFIG.read_text())["heading_tolerance_deg"]
-        # A straight path keeps its lateral offset even as the bearing to the center changes.
-        self.lateral_limit = np.linalg.norm(self.center - position) * sin(radians(tolerance))
         self.height = plan["table"]["height"]
         self.hull = ConvexHull(self.outline).equations
         footprint = np.asarray(plan["footprint"])
@@ -71,6 +135,8 @@ class TableScene:
         radii = np.linalg.norm(xyz[top, :2] - position, axis=1)
         if len(radii) < 14 or abs(np.min(radii) - distance) > TOLERANCE:
             raise RuntimeError("实时点云与计划桌沿不一致，请重新扫描")
+        # Check the planned corridor before turning, using all accumulated returns.
+        self.check_corridor(xyz, position, self.heading_error(position, 0.), distance)
         # Only objects already on this tabletop and its central support can
         # accompany the surface through the 2D monitor. Never exempt the volume.
         z = xyz[:, 2]
@@ -86,13 +152,11 @@ class TableScene:
     def inside(self, xyz):
         return np.all(xyz[:, :2] @ self.hull[:, :2].T + self.hull[:, 2] <= .03, axis=1)
 
-    def check_heading(self, position, heading):
+    def heading_error(self, position, heading):
         forward, lateral = (self.center - position) @ rotation(heading)
-        if forward <= 0 or abs(lateral) > self.lateral_limit + 1e-12:
-            raise RuntimeError("当前朝向偏离桌心，无法直线靠桌")
+        return atan2(lateral, forward)
 
-    def scan(self, points, position, heading, distance):
-        xyz = self.above_ground(points)
+    def check_corridor(self, xyz, position, heading, distance):
         xy = (xyz[:, :2] - position) @ rotation(heading)
         x, y = xy.T
         z = xyz[:, 2]
@@ -105,6 +169,12 @@ class TableScene:
         if path.any():
             i = np.flatnonzero(path)[0]
             raise RuntimeError(f"靠桌通道有障碍，前方 {x[i]:.2f} 米、高 {z[i]:.2f} 米")
+        return xy
+
+    def scan(self, points, position, heading, distance):
+        xyz = self.above_ground(points)
+        xy = self.check_corridor(xyz, position, heading, distance)
+        z = xyz[:, 2]
         inside = self.inside(xyz)
         # Different viewpoints sample different parts of the confirmed plane.
         # Off-plane returns still need a match in the stationary 3D reference.
@@ -144,6 +214,7 @@ async def approach_table(node, plan, check_control, result, timeout):
 
     table = plan["table"]
     target = np.asarray([*table["outline"], [table["x"], table["y"]]])
+    controller = TableApproach()
     buffer = Buffer()
     listener = TransformListener(buffer, node)
     feedback = StepFeedback(node)
@@ -151,7 +222,6 @@ async def approach_table(node, plan, check_control, result, timeout):
     obstacle = node.create_subscription(UInt8, APPROACH_STATUS, status, qos_profile_sensor_data)
     scan = node.create_publisher(LaserScan, APPROACH_SCAN, 1)
     velocity = node.create_publisher(Twist, APPROACH_COMMAND, 1)
-    drive = Approach()
     scene = None
     frames = deque()
     result["approach_phase"] = "正在复核桌沿和通道"
@@ -189,8 +259,7 @@ async def approach_table(node, plan, check_control, result, timeout):
             heading = yaw(pose.rotation)
             last = seconds
             grounded = feedback.grounded()
-            starting = scene is None
-            if starting:
+            if scene is None:
                 frames.append((seconds, xyz))
                 while len(frames) > 1 and seconds - frames[1][0] >= 1.:
                     frames.popleft()
@@ -202,26 +271,33 @@ async def approach_table(node, plan, check_control, result, timeout):
                 xyz = np.concatenate([points for _, points in frames])
                 frames.clear()
                 scene = TableScene(plan, geometry, xyz, position)
+                # Start the 200 ms watchdog here and reject frames captured during setup.
+                last = node.get_clock().now().nanoseconds / 1e9
+                monitor_ready = False
+                result["approach_phase"] = "等待初始化后的实时点云"
+                continue
 
             distance = imu_edge_distance(scene.outline, position)
             result["edge_distance"] = distance
-            scene.check_heading(position, heading)
+            error = scene.heading_error(position, heading)
+            result["heading_error_deg"] = degrees(error)
             ranges = scene.scan(xyz, position, heading, distance)
             laser = LaserScan(angle_min=-pi, angle_max=pi, angle_increment=pi/360,
                               scan_time=PERIOD, range_min=.2, range_max=12., ranges=ranges.tolist())
             laser.header.stamp = message.header.stamp
             laser.header.frame_id = "base_link"
-            scan.publish(laser)
             age = node.get_clock().now().nanoseconds / 1e9 - seconds
             if not 0 <= age <= .2:
                 raise RuntimeError("靠桌点云时间异常")
+            scan.publish(laser)
             command = Twist()
-            if not starting and monitor_ready:
-                command.linear.x = drive.update(seconds, distance, age, grounded)
-                result["approach_phase"] = "直线接近" if command.linear.x else "正在确认停稳"
+            if monitor_ready:
+                command.linear.x, command.angular.z = controller.update(
+                    seconds, distance, error, age, grounded)
+                result["approach_phase"] = controller.phase
             check_control()
             velocity.publish(command)
-            if drive.done:
+            if controller.done:
                 return
         raise TimeoutError("等待靠桌点云、落脚反馈或到达超时")
     finally:
