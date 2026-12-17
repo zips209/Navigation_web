@@ -119,7 +119,7 @@ class Elf3Simulation:
         self.act = np.array([m.actuator(name).id for name in names])
         self.feet = [m.geom(side + "_foot4_collision").id for side in ("l", "r")]
 
-    def samples(self, command, pulse_ms, warmup_ms):
+    def samples(self, command, pulse_ms, warmup_ms, *, reference_site=None):
         mj, m = self.mj, self.model
         d = mj.MjData(m)
         d.qpos[self.q[:-2]] = self.params.default_position
@@ -139,7 +139,8 @@ class Elf3Simulation:
         def sample():
             w, x, y, z = d.qpos[3:7]
             yaw = atan2(2*(w*z + x*y), 1 - 2*(y*y + z*z))
-            return d.time, d.qpos[:2].copy(), yaw, d.geom_xpos[self.feet, :2].mean(axis=0)
+            origin = d.site(reference_site).xpos if reference_site else d.qpos
+            return d.time, origin[:2].copy(), yaw, d.geom_xpos[self.feet, :2].mean(axis=0)
 
         for ms in range(-warmup_ms, pulse_ms + OBSERVE_MS, CONTROL_MS):
             joints.position[:] = d.qpos[self.q[:-2]]

@@ -47,7 +47,11 @@ const demoTask = (() => {
       return [phase, '已后退 '+task.retreated_steps+' 步'];
     }
     if (task.stage === 'navigation') return [phase, '距桌沿约 1 米处对齐朝向 · ' + (movements[task.nav] || '导航中')];
-    if (['table_approach','delivery_navigation'].includes(task.stage)) {
+    if (task.stage === 'table_approach') {
+      const distance = Number.isFinite(task.edge_distance) ? ' · 距桌沿 '+Math.round(100*task.edge_distance)+' 厘米' : '';
+      return [phase, (task.approach_phase || '正在准备靠桌') + distance];
+    }
+    if (task.stage === 'delivery_navigation') {
       return [task.delivery_retried ? '正在重试搬运导航' : phase, movements[task.nav] || ''];
     }
     return [phase];

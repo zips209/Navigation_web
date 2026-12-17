@@ -22,10 +22,7 @@ def test_approach_tries_robot_side_then_faces_table_from_reachable_side(bearing)
 
     def planner(x, y, yaw, *, start):
         candidates.append((x, y))
-        if len(candidates) <= 2:
-            assert start is None
-        else:
-            assert start == dict(x=candidates[1][0], y=candidates[1][1], yaw=yaw)
+        assert start is None
         if len(candidates) > 1:
             return x + .02, y  # Nav2 may return a nearby free cell.
 
@@ -33,33 +30,20 @@ def test_approach_tries_robot_side_then_faces_table_from_reachable_side(bearing)
     radius = (1.4 if abs(math.cos(bearing)) > .5 else 1.3)
     assert candidates[0] == pytest.approx((2 + radius * math.cos(bearing), -1 + radius * math.sin(bearing)))
     assert (alignment['x'], alignment['y']) == candidates[1]
-    assert (goal['x'], goal['y']) == candidates[2]
+    assert len(candidates) == 2
     assert imu_edge_distance(table['outline'], np.array(candidates[1])) == pytest.approx(1.)
     assert alignment['yaw'] == goal['yaw']
     forward = np.array([math.cos(goal['yaw']), math.sin(goal['yaw'])])
-    point = np.array(candidates[2])
+    point = np.array([goal['x'], goal['y']])
     assert point - candidates[1] == pytest.approx(forward * math.dist(candidates[1], point))
     assert imu_edge_distance(table['outline'], point) == pytest.approx(.3)
     assert goal['yaw'] == pytest.approx(math.atan2(-1 - goal['y'], 2 - goal['x']))
 
 
-def test_inaccessible_final_leg_replans_both_goals():
-    table = dict(x=0., y=0., outline=[[-.4,-.3],[.4,-.3],[.4,.3],[-.4,.3]])
-    starts = []
-
-    def plan(x, y, yaw, *, start):
-        starts.append(start)
-        if len(starts) != 2:
-            return x, y
-
-    alignment, goal = approach_goals(table, dict(x=-3., y=0.), plan, .05)
-    assert starts == [None, dict(x=pytest.approx(-1.4), y=pytest.approx(0.), yaw=pytest.approx(0.)),
-                      None, alignment]
-    assert alignment['yaw'] == goal['yaw'] == pytest.approx(math.pi / 4)
-
-
 @pytest.mark.parametrize('first_status', ['succeeded', 'failed', 'canceled'])
-def test_table_approach_requires_confirmed_alignment(tmp_path, first_status):
+def test_table_approach_requires_confirmed_alignment(tmp_path, first_status, monkeypatch):
+    from contextlib import asynccontextmanager
+    from plugins.bxi_table_grasp import workbench
     from types import SimpleNamespace
     from adapter import Adapter
     from plugins.bxi_table_grasp.workbench import WorkbenchNavigation
@@ -76,25 +60,53 @@ def test_table_approach_requires_confirmed_alignment(tmp_path, first_status):
     navigation = WorkbenchNavigation(None, adapter, dict(arrival_timeout_s=2), 'p',
                                      SimpleNamespace(normal=lambda: True), result)
 
+    approached = []
+    adapter.ownership = SimpleNamespace(node=object())
+
+    @asynccontextmanager
+    async def monitor(node, check, *, approach):
+        assert approach
+        yield check
+
+    async def advance(node, plan, check, progress, timeout):
+        check()
+        assert progress['stage'] == 'table_approach'
+        approached.append(plan['goal'])
+        adapter.control_state['manual'] = True
+        with pytest.raises(RuntimeError, match='手柄接管'):
+            check()
+        adapter.control_state['manual'] = False
+        adapter.demo_plan = None
+        with pytest.raises(RuntimeError, match='定位变化'):
+            check()
+        adapter.demo_plan = plan
+        navigation.cancel = SimpleNamespace(is_set=lambda: True)
+        with pytest.raises(asyncio.CancelledError):
+            check()
+        navigation.cancel = None
+
+    monkeypatch.setattr(workbench, 'motion_monitor', monitor)
+    monkeypatch.setattr(workbench, 'approach_table', advance)
+
     async def run():
         task = asyncio.create_task(navigation.wait_for_table())
-        for target, stage, outcome in [(alignment, 'navigation', first_status), (goal, 'table_approach', 'succeeded')]:
-            while not task.done() and (adapter.goal is None or adapter.pending):
-                await asyncio.sleep(.01)
-            if task.done():
+        while not task.done() and (adapter.goal is None or adapter.pending):
+            await asyncio.sleep(.01)
+        if task.done():
+            await task
+        assert adapter.goal == alignment and result['stage'] == 'navigation'
+        for state in ('pursuing', first_status):
+            adapter.receive(dict(type='nav.status', payload=dict(state=state, stamp_ms=time.time_ns()//1_000_000 + 1)))
+        if first_status != 'succeeded':
+            with pytest.raises(RuntimeError, match='桌前对齐'):
                 await task
-            assert adapter.goal == target and result['stage'] == stage
-            for state in ('pursuing', outcome):
-                adapter.receive(dict(type='nav.status', payload=dict(state=state, stamp_ms=time.time_ns()//1_000_000 + 1)))
-            if outcome != 'succeeded':
-                with pytest.raises(RuntimeError, match='桌前对齐'):
-                    await task
-                return
-        await task
+        else:
+            await task
 
     asyncio.run(run())
     submitted = [body for _, path, body in robot.calls if path.endswith('/nav/goal')]
-    assert submitted == ([alignment, goal] if first_status == 'succeeded' else [alignment])
+    assert submitted == [alignment]
+    assert approached == ([goal] if first_status == 'succeeded' else [])
     assert not any(path.endswith('/tour/start') for _, path, _ in robot.calls)
 
 
@@ -172,7 +184,7 @@ def test_rescan_updates_preview_and_dispatch_uses_it_without_scanning(tmp_path, 
     executed = adapter.command('demo_navigate', dict(plan_id=revised['id']))['demo_plan']
     assert executed == revised
     goals = [body for method, path, body in robot.calls if path.endswith('/nav/goal')]
-    assert goals == [executed['goal']]
+    assert goals == [executed['alignment']]
 
 
 def test_extra_scans_only_after_insufficient_geometry(tmp_path, monkeypatch):

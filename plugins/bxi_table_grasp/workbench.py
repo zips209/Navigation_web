@@ -18,12 +18,13 @@ import httpx
 from .capture import prompt_images, wrist_frames
 from .gripper import GripperClient
 from .navigation import BxiNavigation
-from .retreat import REVERSE_COMMAND, reverse_monitor, reverse_steps
+from .approach import approach_table
+from .retreat import APPROACH_COMMAND, APPROACH_SCAN, APPROACH_STATUS, REVERSE_COMMAND, motion_monitor, reverse_steps
 from .task import GraspTask
 
 
 NAVIGATION_VELOCITY_TOPICS = (
-    REVERSE_COMMAND, "/cmd_vel", "/cmd_vel_safe", "/motion_commands",
+    APPROACH_COMMAND, APPROACH_SCAN, APPROACH_STATUS, REVERSE_COMMAND, "/cmd_vel", "/cmd_vel_safe", "/motion_commands",
     "/hardware/state_machine_info", "/bxi/control/ownership",
     "/nav/odom", "/scan", "/nav/obstacle_state", "/nav/status",
 )
@@ -34,11 +35,12 @@ class SingleGoalFailed(RuntimeError):
 
 
 class WorkbenchNavigation(BxiNavigation):
-    def __init__(self, client, adapter, config, plan_id, gripper, result):
+    def __init__(self, client, adapter, config, plan_id, gripper, result, cancel=None):
         local = adapter.client
         super().__init__(client, {**config, "user_id": local.user_id, "sn": local.sn}, local.host, local._key)
         self.adapter = adapter
         self.plan_id = plan_id
+        self.cancel = cancel
         self.result = result
         self.gripper = gripper
         self.delivery_session = None
@@ -54,12 +56,34 @@ class WorkbenchNavigation(BxiNavigation):
         self.delivery_session = session
 
     async def wait_for_table(self):
-        # Separate goals so Nav2 finishes the heading alignment before advancing.
+        adapter = self.adapter
+        with adapter.lock:
+            epoch = adapter._estop_epoch
+            plan = adapter.demo_plan
+            if not plan or plan["id"] != self.plan_id:
+                raise RuntimeError("桌前目标已更新，请重新生成")
         await self.wait_for_single_goal(
-            "桌前对齐", lambda: self.adapter.command("demo_navigate", {"plan_id": self.plan_id, "align": True}))
+            "桌前对齐", lambda: adapter.command("demo_navigate", {"plan_id": self.plan_id}),
+            map_id=plan["map_id"])
         self.result["stage"] = "table_approach"
-        await self.wait_for_single_goal(
-            "接近小桌", lambda: self.adapter.command("demo_navigate", {"plan_id": self.plan_id}))
+
+        def check_control():
+            if self.cancel is not None and self.cancel.is_set():
+                raise asyncio.CancelledError
+            self.check_movement()
+            with adapter.lock:
+                if (adapter.estop_active or adapter._estop_epoch != epoch or adapter._has_task()
+                        or adapter.control_state.get("manual") or adapter.control_state.get("stick_active")
+                        or adapter.demo_plan is not plan or adapter.runtime.get("localized") is not True
+                        or adapter.runtime.get("active_map_id") != plan["map_id"]):
+                    raise RuntimeError("靠桌被急停、其他导航、手柄接管或定位变化中断")
+
+        check_control()
+        node = adapter.ownership.node
+        async with motion_monitor(node, check_control, approach=True) as check_monitor:
+            await approach_table(node, plan, check_monitor,
+                                 self.result, self.config["arrival_timeout_s"])
+        check_control()
 
     async def wait_for_single_goal(self, label, submit, *, deadline=None, map_id=None):
         adapter = self.adapter
@@ -158,7 +182,7 @@ class WorkbenchNavigation(BxiNavigation):
         async def move(steps, report):
             check_control()
             node = adapter.ownership.node
-            async with reverse_monitor(node, check_control) as check_monitor:
+            async with motion_monitor(node, check_control) as check_monitor:
                 return await reverse_steps(node, check_monitor, steps, report)
 
         yield move
@@ -326,7 +350,7 @@ class WorkbenchGrasp:
 
     def publish(self, result, robot=None):
         fields = ("stage", "task_id", "target", "model_id", "model_source", "policy_task", "attempt", "decision", "reason", "error",
-                  "gripper_stopped", "gripper_stop_error", "wrist", "occupied_count")
+                  "gripper_stopped", "gripper_stop_error", "wrist", "occupied_count", "approach_phase", "edge_distance")
         payload = {field: result[field] for field in fields if field in result}
         delivery = result.get("delivery") or {}
         payload["delivery_status"] = delivery.get("status")
@@ -344,7 +368,7 @@ class WorkbenchGrasp:
         key = Path(config["deployment_key_file"]).read_text().strip()
 
         async with httpx.AsyncClient(timeout=5, trust_env=False) as client:
-            navigation = WorkbenchNavigation(client, self.adapter, config["bxi"], plan_id, self.gripper, result)
+            navigation = WorkbenchNavigation(client, self.adapter, config["bxi"], plan_id, self.gripper, result, job.cancel)
             task = GraspTask(client, navigation, config, key, result, directory,
                              capture=partial(wrist_frames, self.adapter.ownership.node),
                              capture_prompt=partial(prompt_images, self.adapter.ownership.node))

@@ -475,7 +475,8 @@ const {draw, fit, setPoseTarget, unproject, hitAt, heightRange, heightColorCss} 
     $('obstacle-panel').dataset.tone=stopped?'stop':count?'hit':'idle';
     $('obstacle-state').textContent=stopped?'避障停车':!scan?'等待激光':count?'停车区内有障碍':'停车区内无点';
     $('obstacle-range').textContent=count?'最近 '+Math.round(scan.nearest*100)+' cm · '+count+' 点':scan?'前方停车区 · 0 点':'暂无扫描数据';
-    $('obstacle-feedback').textContent=stopped?'导航已要求停车':obstacles?.status===0?'导航未要求停车':'暂无导航反馈';
+    const source=obstacles?.approach?'靠桌':'导航';
+    $('obstacle-feedback').textContent=stopped?source+'已要求停车':obstacles?.status===0?source+'未要求停车':'暂无'+source+'反馈';
     const view=$('obstacle-view'), inset=view.getContext('2d');
     inset.clearRect(0,0,view.width,view.height);
     if(!scan)return;

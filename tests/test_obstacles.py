@@ -48,3 +48,20 @@ def test_wrong_frame_and_stale_data_do_not_leave_phantom_obstacles(monkeypatch):
     assert reader.snapshot()['scan']['hits']
     now += .5
     assert reader.snapshot() == dict(scan=None, status=None)
+
+
+def test_panel_uses_approach_scan_and_its_own_feedback_until_expiry(monkeypatch):
+    now = 10.
+    monkeypatch.setattr('obstacles.time.monotonic', lambda: now)
+    reader = monitor()
+    reader.approach = monitor()
+    reader.approach.receive_scan(scan(.95))
+    now += .5
+    reader.receive_scan(scan(.45))
+    reader.receive_status(SimpleNamespace(data=1))
+    assert reader.snapshot()['approach']
+    assert reader.snapshot()['scan']['hits'] == []
+    assert reader.snapshot()['status'] is None
+    now += .4
+    assert reader.snapshot()['scan']['hits'] == [[.45, 0.]]
+    assert reader.snapshot()['status'] == 1

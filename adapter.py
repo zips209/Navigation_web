@@ -596,7 +596,7 @@ class Adapter:
                     raise ValueError('已有导航任务正在执行。')
                 if self.estop_active or self._estop_epoch!=estop_epoch:
                     raise ValueError('已暂停本次桌前导航。')
-            goals=[plan['alignment'] if args.get('align') else plan['goal']]
+            goals=[plan['alignment']]
             map_id=plan['map_id']
         if not goals:raise ValueError('请先标记目标点')
         self.require_localized(map_id)

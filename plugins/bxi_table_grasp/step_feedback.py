@@ -139,6 +139,12 @@ class StepFeedback:
         with self.lock:
             return self.latest is not None and time.monotonic() - self.latest[0] <= .5
 
+    def grounded(self):
+        with self.lock:
+            if self.latest is None or time.monotonic() - self.latest[0] > .5:
+                raise RuntimeError("关节或 IMU 反馈中断，无法确认靠桌落脚")
+            return abs(self.latest[1][1]) < BackwardLandings.lift_m
+
     def start(self):
         with self.lock:
             self.counter = BackwardLandings(self.latest[1])

@@ -102,14 +102,16 @@ def approach_goals(table, robot, plan, resolution):
             radius = brentq(lambda r: imu_edge_distance(polygon, center + r*direction) - distance,
                             0, outer)
             x, y = center + radius * direction
-            end = plan(x, y, yaw, start=goals[0] if goals else None)
-            # Smac returns cell centers. Reject a fallback away from either target.
-            if end is None or math.dist(end, (x, y)) > resolution / math.sqrt(2) + 1e-6:
-                break
+            if distance == ALIGNMENT_EDGE_DISTANCE:
+                # Only the staging pose is a Nav2 goal. The approach controller
+                # checks the last leg against the 3D scene from that pose.
+                end = plan(x, y, yaw, start=None)
+                if end is None or math.dist(end, (x, y)) > resolution / math.sqrt(2) + 1e-6:
+                    break
             goals.append(dict(x=float(x), y=float(y), yaw=yaw))
         else:
             return goals
-    raise ValueError('规划器未找到距桌沿 1 米的对齐点和 0.30 米的可达目标。')
+    raise ValueError('规划器未找到距桌沿 1 米的可达目标。')
 
 
 class DemoPlanner:

@@ -12,12 +12,14 @@ import numpy as np
 import yaml
 
 
-MONITOR_NODE = "table_grasp_reverse_monitor"
+APPROACH_COMMAND = "/bxi/table_grasp/approach_cmd_vel"
+APPROACH_SCAN = "/bxi/table_grasp/approach_scan"
+APPROACH_STATUS = "/bxi/table_grasp/approach_obstacle_state"
 REVERSE_COMMAND = "/bxi/table_grasp/reverse_cmd_vel"
 
 
 @asynccontextmanager
-async def reverse_monitor(node, check_control):
+async def motion_monitor(node, check_control, *, approach=False):
     from ament_index_python.packages import get_package_prefix
     from lifecycle_msgs.srv import ChangeState
 
@@ -25,30 +27,38 @@ async def reverse_monitor(node, check_control):
     config_path = nav_root / "share/nav/config/collision_monitor_params.yaml"
     executable = nav_root / "lib/nav/collision_monitor_with_status"
     config = yaml.safe_load(config_path.read_text())["collision_monitor"]["ros__parameters"]
-    config["polygons"] = [name for name in config["polygons"] if name != "FrontStop"]
+    direction = "approach" if approach else "reverse"
+    monitor_node = f"table_grasp_{direction}_monitor"
+    label = "靠桌" if approach else "后退"
+    if approach:
+        config["scan"]["topic"] = APPROACH_SCAN
+        for name in config["polygons"]:
+            config[name]["visualize"] = False
+    else:
+        config["polygons"] = [name for name in config["polygons"] if name != "FrontStop"]
     if not any(config[name]["action_type"] == "approach" and config[name].get("enabled", True)
                for name in config["polygons"]):
         raise RuntimeError("原避障配置缺少启用的近身预测保护")
-    config["cmd_vel_in_topic"] = REVERSE_COMMAND
+    config["cmd_vel_in_topic"] = APPROACH_COMMAND if approach else REVERSE_COMMAND
     # Keep the existing gateway input, with its manual-control and watchdog handling.
-    client = node.create_client(ChangeState, f"/{MONITOR_NODE}/change_state")
+    client = node.create_client(ChangeState, f"/{monitor_node}/change_state")
 
     async def wait_until(ready):
         deadline = time.monotonic() + 5.
         while not ready():
             check_control()
             if process.returncode is not None or time.monotonic() >= deadline:
-                raise RuntimeError("后退专用避障进程未就绪")
+                raise RuntimeError(f"{label}专用避障进程未就绪")
             await asyncio.sleep(.05)
 
     try:
-        with tempfile.TemporaryDirectory(prefix="bxi-reverse-monitor-") as directory:
+        with tempfile.TemporaryDirectory(prefix=f"bxi-{direction}-monitor-") as directory:
             params = Path(directory) / "monitor.yaml"
-            params.write_text(yaml.safe_dump({MONITOR_NODE: {"ros__parameters": config}}))
+            params.write_text(yaml.safe_dump({monitor_node: {"ros__parameters": config}}))
             libraries = os.pathsep.join(filter(None, (str(nav_root / "lib"), os.getenv("LD_LIBRARY_PATH"))))
             process = await asyncio.create_subprocess_exec(
-                str(executable), "--ros-args", "-r", f"__node:={MONITOR_NODE}",
-                "-r", "/nav/obstacle_state:=/bxi/table_grasp/reverse_obstacle_state",
+                str(executable), "--ros-args", "-r", f"__node:={monitor_node}",
+                "-r", f"/nav/obstacle_state:=/bxi/table_grasp/{direction}_obstacle_state",
                 "--params-file", str(params), env={**os.environ, "LD_LIBRARY_PATH": libraries})
             try:
                 await wait_until(client.service_is_ready)
@@ -58,12 +68,12 @@ async def reverse_monitor(node, check_control):
                     reply = client.call_async(request)
                     await wait_until(reply.done)
                     if not reply.result().success:
-                        raise RuntimeError("后退专用避障进程启动失败")
+                        raise RuntimeError(f"{label}专用避障进程启动失败")
 
                 def check_monitor():
                     check_control()
                     if process.returncode is not None:
-                        raise RuntimeError("后退专用避障进程已退出")
+                        raise RuntimeError(f"{label}专用避障进程已退出")
 
                 yield check_monitor
             finally:
