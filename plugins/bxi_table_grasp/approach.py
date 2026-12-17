@@ -1,5 +1,6 @@
 """Align with the table and approach it in odom after Nav2 arrives."""
 import asyncio
+from array import array
 from collections import deque
 from math import atan2, copysign, degrees, pi, radians
 from pathlib import Path
@@ -20,6 +21,7 @@ from .step_feedback import StepFeedback
 FORWARD = .27
 RUNOUT = .096
 PERIOD = .05
+MAX_AGE = .2
 TOLERANCE = .10
 OBSTACLE_TIMEOUT = 30
 NEIGHBOR_RADIUS = .20
@@ -58,6 +60,9 @@ class TableApproach:
         # Once turning, aim near the center so rebound won't immediately retrigger a turn.
         self.turn_target = min(self.tolerance, radians(3))
         self.realign = radians(config["heading_tolerance_deg"])
+        self.reset()
+
+    def reset(self):
         self.drive = None
         self.turn = 0.
         self.rebound = 0.
@@ -126,6 +131,9 @@ class TableScene:
         self.center = geometry[-1, :2]
         self.height = plan["table"]["height"]
         self.hull = ConvexHull(self.outline).equations
+        # Four actual hull planes reject distant returns before the full polygon test.
+        normals = self.hull[:, :2]
+        self.bounds = self.hull[np.r_[normals.argmin(axis=0), normals.argmax(axis=0)]]
         footprint = np.asarray(plan["footprint"])
         self.front = footprint[:, 0].max() + .03
         self.side = abs(footprint[:, 1]).max() + .03
@@ -156,7 +164,10 @@ class TableScene:
         return xyz[(xyz[:, 2] > .05) & (xyz[:, 2] < 1.8)]
 
     def inside(self, xyz):
-        return np.all(xyz[:, :2] @ self.hull[:, :2].T + self.hull[:, 2] <= .03, axis=1)
+        candidates = np.all(xyz[:, :2] @ self.bounds[:, :2].T + self.bounds[:, 2] <= .03, axis=1)
+        candidates[candidates] = np.all(
+            xyz[candidates, :2] @ self.hull[:, :2].T + self.hull[:, 2] <= .03, axis=1)
+        return candidates
 
     def heading_error(self, position, heading):
         forward, lateral = (self.center - position) @ rotation(heading)
@@ -205,20 +216,22 @@ class TableScene:
 
 async def approach_table(node, plan, check_control, result, timeout):
     from geometry_msgs.msg import Twist
-    from rclpy.qos import qos_profile_sensor_data
+    from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
     from rclpy.time import Time
     from sensor_msgs.msg import LaserScan, PointCloud2
     from sensor_msgs_py.point_cloud2 import read_points_numpy
     from std_msgs.msg import UInt8
     from tf2_ros import Buffer, TransformException, TransformListener
 
-    latest = None
+    # Keep only the live window. A newer cloud may arrive before its matching TF.
+    clouds = deque(maxlen=round(MAX_AGE / PERIOD))
     blocked = False
     monitor_ready = False
+    waiting_for_data = False
 
     def receive(message):
-        nonlocal latest
-        latest = message
+        stamp = Time.from_msg(message.header.stamp)
+        clouds.append((stamp.nanoseconds / 1e9, stamp, message))
 
     def status(message):
         nonlocal blocked, monitor_ready
@@ -231,12 +244,41 @@ async def approach_table(node, plan, check_control, result, timeout):
     buffer = Buffer()
     listener = TransformListener(buffer, node)
     feedback = StepFeedback(node)
-    cloud = node.create_subscription(PointCloud2, "/cloud_registered", receive, qos_profile_sensor_data)
+    cloud = node.create_subscription(PointCloud2, "/cloud_registered", receive,
+                                     QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
     obstacle = node.create_subscription(UInt8, APPROACH_STATUS, status, qos_profile_sensor_data)
     scan = node.create_publisher(LaserScan, APPROACH_SCAN, 1)
     velocity = node.create_publisher(Twist, APPROACH_COMMAND, 1)
     scene = None
     blocked_since = None
+    last = None
+
+    def wait_for_data():
+        nonlocal waiting_for_data, monitor_ready
+        if not waiting_for_data:
+            velocity.publish(Twist())
+            controller.reset()
+            waiting_for_data = True
+            monitor_ready = False
+            result["approach_phase"] = "已停车，等待实时点云和里程计恢复"
+
+    def latest_frame():
+        for seconds, stamp, message in reversed(tuple(clouds)):
+            if last is not None and seconds <= last:
+                continue
+            if not 0 <= node.get_clock().now().nanoseconds / 1e9 - seconds <= MAX_AGE:
+                continue
+            if message.header.frame_id != "odom":
+                raise RuntimeError("靠桌需要 odom 坐标系的配准点云")
+            try:
+                pose = buffer.lookup_transform("odom", "base_link", stamp).transform
+                offset = buffer.lookup_transform("odom", "map", stamp).transform if scene is None else None
+            except TransformException:
+                continue
+            xyz = read_points_numpy(message, field_names=["x", "y", "z"])
+            xyz = xyz[np.isfinite(xyz).all(axis=1)]
+            if len(xyz):
+                return message, seconds, pose, offset, xyz
 
     def wait_for_clearance(reason):
         nonlocal blocked_since
@@ -247,35 +289,20 @@ async def approach_table(node, plan, check_control, result, timeout):
 
     result["approach_phase"] = "正在检查靠桌通道"
     deadline = time.monotonic() + timeout
-    last = None
     try:
         while time.monotonic() < deadline:
             await asyncio.sleep(.005)
             check_control()
             if blocked_since is not None and time.monotonic() - blocked_since >= OBSTACLE_TIMEOUT:
                 raise TimeoutError(f"靠桌通道连续受阻 {OBSTACLE_TIMEOUT} 秒，已结束靠桌")
-            now = node.get_clock().now().nanoseconds / 1e9
-            if scene is not None and now - last > .2:
-                raise RuntimeError("靠桌点云或里程计超过 200 毫秒未更新")
-            message = latest
-            if message is None or (scene is None and not feedback.ready()):
+            if scene is None and not feedback.ready():
                 continue
-            stamp = Time.from_msg(message.header.stamp)
-            seconds = stamp.nanoseconds / 1e9
-            if last is not None and seconds <= last:
+            frame = latest_frame()
+            if frame is None:
+                if scene is not None and node.get_clock().now().nanoseconds / 1e9 - last > MAX_AGE:
+                    wait_for_data()
                 continue
-            if message.header.frame_id != "odom":
-                raise RuntimeError("靠桌需要 odom 坐标系的配准点云")
-            try:
-                pose = buffer.lookup_transform("odom", "base_link", stamp).transform
-                if scene is None:
-                    offset = buffer.lookup_transform("odom", "map", stamp).transform
-            except TransformException:
-                continue
-            xyz = read_points_numpy(message, field_names=["x", "y", "z"])
-            xyz = xyz[np.isfinite(xyz).all(axis=1)]
-            if not len(xyz):
-                continue
+            message, seconds, pose, offset, xyz = frame
             position = np.array([pose.translation.x, pose.translation.y])
             heading = yaw(pose.rotation)
             last = seconds
@@ -308,12 +335,17 @@ async def approach_table(node, plan, check_control, result, timeout):
             result["heading_error_deg"] = degrees(error)
             ranges = scene.scan(xyz, position, heading, distance)
             laser = LaserScan(angle_min=-pi, angle_max=pi, angle_increment=pi/360,
-                              scan_time=PERIOD, range_min=.2, range_max=12., ranges=ranges.tolist())
+                              scan_time=PERIOD, range_min=.2, range_max=12., ranges=array('f', ranges.tobytes()))
             laser.header.stamp = message.header.stamp
             laser.header.frame_id = "base_link"
             age = node.get_clock().now().nanoseconds / 1e9 - seconds
-            if not 0 <= age <= .2:
-                raise RuntimeError("靠桌点云时间异常")
+            if not 0 <= age <= MAX_AGE:
+                wait_for_data()
+                continue
+            if waiting_for_data:
+                waiting_for_data = False
+                monitor_ready = False
+                result["approach_phase"] = "实时点云已恢复，等待避障反馈"
             scan.publish(laser)
             if scene.obstacle or blocked:
                 wait_for_clearance(scene.obstacle or "靠桌避障要求停车")
@@ -325,6 +357,9 @@ async def approach_table(node, plan, check_control, result, timeout):
                     seconds, distance, error, age, grounded)
                 result["approach_phase"] = controller.phase
             check_control()
+            if not 0 <= node.get_clock().now().nanoseconds / 1e9 - seconds <= MAX_AGE:
+                wait_for_data()
+                continue
             velocity.publish(command)
             if controller.done:
                 low, high = TABLE_EDGE_DISTANCE - TOLERANCE, TABLE_EDGE_DISTANCE + TOLERANCE
