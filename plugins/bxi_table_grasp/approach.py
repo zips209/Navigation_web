@@ -1,10 +1,12 @@
 """Final straight approach in odom after Nav2 has aligned the robot."""
 import asyncio
 from collections import deque
-from math import pi
+from math import pi, radians, sin
+from pathlib import Path
 import time
 
 import numpy as np
+import yaml
 from scipy.spatial import ConvexHull, cKDTree
 
 from demo_table import TABLE_EDGE_DISTANCE, imu_edge_distance
@@ -19,6 +21,7 @@ FORWARD = .27
 RUNOUT = .096
 PERIOD = .05
 TOLERANCE = .05
+CONFIG = Path(__file__).with_suffix(".yaml")
 
 
 class Approach:
@@ -50,6 +53,9 @@ class TableScene:
     def __init__(self, plan, geometry, points, position):
         self.outline = geometry[:-1, :2]
         self.center = geometry[-1, :2]
+        tolerance = yaml.safe_load(CONFIG.read_text())["heading_tolerance_deg"]
+        # A straight path keeps its lateral offset even as the bearing to the center changes.
+        self.lateral_limit = np.linalg.norm(self.center - position) * sin(radians(tolerance))
         self.height = plan["table"]["height"]
         self.hull = ConvexHull(self.outline).equations
         footprint = np.asarray(plan["footprint"])
@@ -79,6 +85,11 @@ class TableScene:
 
     def inside(self, xyz):
         return np.all(xyz[:, :2] @ self.hull[:, :2].T + self.hull[:, 2] <= .03, axis=1)
+
+    def check_heading(self, position, heading):
+        forward, lateral = (self.center - position) @ rotation(heading)
+        if forward <= 0 or abs(lateral) > self.lateral_limit + 1e-12:
+            raise RuntimeError("当前朝向偏离桌心，无法直线靠桌")
 
     def scan(self, points, position, heading, distance):
         xyz = self.above_ground(points)
@@ -194,9 +205,7 @@ async def approach_table(node, plan, check_control, result, timeout):
 
             distance = imu_edge_distance(scene.outline, position)
             result["edge_distance"] = distance
-            forward, lateral = (scene.center - position) @ rotation(heading)
-            if forward <= 0 or abs(lateral) > .15:
-                raise RuntimeError("当前朝向偏离桌心，无法直线靠桌")
+            scene.check_heading(position, heading)
             ranges = scene.scan(xyz, position, heading, distance)
             laser = LaserScan(angle_min=-pi, angle_max=pi, angle_increment=pi/360,
                               scan_time=PERIOD, range_min=.2, range_max=12., ranges=ranges.tolist())

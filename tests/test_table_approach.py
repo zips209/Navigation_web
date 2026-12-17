@@ -18,6 +18,22 @@ def test_confirm_rim_before_driving():
         scene(edge=1.12)
 
 
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_heading_tolerance_uses_initial_distance(tmp_path, monkeypatch, sign):
+    config = tmp_path / "approach.yaml"
+    config.write_text("heading_tolerance_deg: 10\n")
+    monkeypatch.setattr("plugins.bxi_table_grasp.approach.CONFIG", config)
+    table = scene()
+    heading = np.deg2rad(sign * 10)
+    table.check_heading(np.zeros(2), heading)
+    table.check_heading(.6 * np.array([np.cos(heading), np.sin(heading)]), heading)
+    with pytest.raises(RuntimeError, match="偏离桌心"):
+        table.check_heading(np.zeros(2), np.deg2rad(sign * 10.1))
+    config.write_text("heading_tolerance_deg: 8\n")
+    with pytest.raises(RuntimeError, match="偏离桌心"):
+        scene().check_heading(np.zeros(2), heading)
+
+
 def test_private_scan_recognizes_table_plane_without_hiding_new_obstacles():
     known = [[1.25, .05, .9], [1.4, 0., .35]]
     table = scene(known)
