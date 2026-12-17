@@ -55,6 +55,8 @@ class TableApproach:
     def __init__(self):
         config = yaml.safe_load(CONFIG.read_text())
         self.tolerance = radians(config["alignment_tolerance_deg"])
+        # Once turning, aim near the center so rebound won't immediately retrigger a turn.
+        self.turn_target = min(self.tolerance, radians(3))
         self.realign = radians(config["heading_tolerance_deg"])
         self.drive = None
         self.turn = 0.
@@ -78,7 +80,9 @@ class TableApproach:
                     self.done = abs(error) <= self.tolerance
                 return speed, 0.
 
+        target = self.tolerance
         if self.stopped is not None:
+            target = self.turn_target
             self.history.append((stamp, error))
             while stamp - self.history[0][0] > .35:
                 self.history.popleft()
@@ -96,7 +100,7 @@ class TableApproach:
         if not self.turn:
             if not grounded:
                 return 0., 0.
-            if abs(error) <= self.tolerance:
+            if abs(error) <= target:
                 self.rebound = 0.
                 self.drive = Approach()
                 self.phase = "已对准桌心"
@@ -107,7 +111,7 @@ class TableApproach:
             self.turn = copysign(min(.8, max(.4, 4 * angle)), error)
             self.turn_end = stamp + age + min(1., 2 * angle / abs(self.turn))
         elif (stamp + age >= self.turn_end
-              or (error + self.rebound) * copysign(1., self.turn) <= self.tolerance / 2):
+              or (error + self.rebound) * copysign(1., self.turn) <= self.turn_target / 2):
             self.stopped = stamp + age
             self.stop_error = error * copysign(1., self.turn)
             self.rebound = 0.

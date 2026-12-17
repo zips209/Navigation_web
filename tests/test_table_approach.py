@@ -57,6 +57,7 @@ def test_turn_settle_and_realign(tmp_path, monkeypatch, sign):
 
 def test_turn_pulse_stops_and_rechecks_when_pose_does_not_change():
     controller = TableApproach()
+    controller.tolerance = np.deg2rad(3)
     error = np.deg2rad(5)
     assert controller.update(0., 1., error, .1, True) == (0., .4)
     assert controller.update(.5, 1., error, .1, True) == (0., 0.)
@@ -65,14 +66,18 @@ def test_turn_pulse_stops_and_rechecks_when_pose_does_not_change():
     assert controller.update(1.45, 1., error, .1, True) == (0., .4)
 
 
-def test_arrival_rechecks_heading_after_forward_stop():
+@pytest.mark.parametrize("angle, accepted", [(15, True), (-15, True), (15.1, False), (-15.1, False)])
+def test_arrival_rechecks_heading_after_forward_stop(angle, accepted):
     controller = TableApproach()
-    controller.update(0., 1., 0., .1, True)
+    controller.update(0., 1., np.deg2rad(15), .1, True)
     assert controller.update(.05, 1., 0., .1, True) == (.27, 0.)
-    for stamp in np.arange(.1, 1.05, .05):
-        assert controller.update(stamp, .30, .1, .1, True) == (0., 0.)
-    assert not controller.done
-    assert controller.update(1.05, .30, .1, .1, True)[1] > 0
+    error = np.deg2rad(angle)
+    assert controller.update(.1, .30, 0., .1, True) == (0., 0.)
+    for stamp in np.arange(.15, 1.05, .05):
+        assert controller.update(stamp, .30, error, .1, True) == (0., 0.)
+    assert controller.done == accepted
+    if not accepted:
+        assert controller.update(1.05, .30, error, .1, True)[1] * angle > 0
 
 
 def test_slow_initialization_discards_buffered_clouds_but_live_timeout_still_stops(monkeypatch):
