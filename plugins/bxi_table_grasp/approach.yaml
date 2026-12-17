@@ -1,2 +1,4 @@
 heading_tolerance_deg: 15
 alignment_tolerance_deg: 15
+# 靠桌补走一步的前进速度指令（m/s），现场可在 /opt/bxi/config/approach_step.yaml 覆盖。
+step_speed_mps: 0.28

@@ -28,10 +28,12 @@ STEP_DURATION = .85
 OBSTACLE_TIMEOUT = 30
 NEIGHBOR_RADIUS = .20
 CONFIG = Path(__file__).with_suffix(".yaml")
+STEP_CONFIG = Path("/opt/bxi/config/approach_step.yaml")
 
 
 class Approach:
-    def __init__(self):
+    def __init__(self, forward=FORWARD):
+        self.forward = forward
         self.history = deque()
         self.stopped = None
         self.done = False
@@ -47,9 +49,9 @@ class Approach:
             if step_end is not None:
                 # Starting from rest has less runout than continuous walking.
                 if grounded and stamp + age < step_end and distance > TABLE_EDGE_DISTANCE:
-                    return FORWARD
+                    return self.forward
             elif distance > TABLE_EDGE_DISTANCE + RUNOUT + speed * (age + PERIOD/2):
-                return FORWARD
+                return self.forward
             self.stopped = stamp + age
         if (stamp - self.stopped >= .8 and grounded and stamp - start >= .25
                 and np.ptp([d for _, d in self.history]) < .015):
@@ -88,9 +90,11 @@ class TableApproach:
                 speed = self.drive.update(stamp, distance, age, grounded, self.step_end)
                 if (self.drive.done and abs(error) <= self.tolerance
                         and distance > FAR_LIMIT and self.step_end is None):
+                    # Read once per correction, keeping the command constant mid-step.
+                    path = STEP_CONFIG if STEP_CONFIG.exists() else CONFIG
+                    speed = float(yaml.safe_load(path.read_text())["step_speed_mps"])
                     self.step_end = stamp + age + STEP_DURATION
-                    self.drive = Approach()
-                    speed = FORWARD
+                    self.drive = Approach(speed)
                 self.phase = "正在确认停稳"
                 if speed:
                     self.phase = "向前补走一步" if self.step_end is not None else "直线接近"

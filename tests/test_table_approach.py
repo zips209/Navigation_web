@@ -12,6 +12,13 @@ from tools.motion_probe import Elf3Simulation, PREFIX
 OBSTACLE = [[.7, .1, .5], [.7, .1, .65]]
 
 
+@pytest.fixture(autouse=True)
+def step_config(tmp_path, monkeypatch):
+    path = tmp_path / "approach_step.yaml"
+    monkeypatch.setattr("plugins.bxi_table_grasp.approach.STEP_CONFIG", path)
+    return path
+
+
 def scene(reference=(), edge=1.):
     floor = [[x, y, 0.] for x in np.arange(-1., 2., .2) for y in np.arange(-1., 1., .2)]
     top = [] if edge is None else [[edge, y, .75] for y in np.arange(-.35, .35, .03)]
@@ -341,7 +348,7 @@ def test_stop_outside_range_warns_and_finishes(monkeypatch, approach_io, distanc
     io.run((stamp, stamp + 30, 0) for stamp in range(1000, 4500, 50))
     speeds = [c.args[0].linear.x for c in io.velocity.publish.call_args_list]
     if distance > .35:
-        assert 16 <= speeds.count(.27) <= 18
+        assert 16 <= speeds.count(.28) <= 18
         assert io.now >= 3500
     else:
         assert not any(speeds)
@@ -351,12 +358,25 @@ def test_stop_outside_range_warns_and_finishes(monkeypatch, approach_io, distanc
         assert "超出 20～35 厘米范围" in io.result["approach_warning"]
 
 
+def test_step_speed_reloads_only_when_starting_a_correction(step_config):
+    for speed in (.29, .31):
+        drive = TableApproach()
+        drive.update(0., 1., 0., .03, True)
+        assert drive.update(.05, 1., 0., .03, True) == (.27, 0.)
+        for t in np.arange(.1, .95, .05):
+            assert drive.update(t, .38, 0., .03, True) == (0., 0.)
+        step_config.write_text(f"step_speed_mps: {speed}\n")
+        assert drive.update(.95, .38, 0., .03, True) == (speed, 0.)
+        step_config.write_text("step_speed_mps: 0.25\n")
+        assert drive.update(1., .38, 0., .03, True) == (speed, 0.)
+
+
 @pytest.mark.parametrize("distance, grounded", [(.33, False), (.30, True)])
 def test_single_correction_brakes_on_lift_or_target_and_settles(distance, grounded):
     drive = TableApproach()
     for t in np.arange(0., .9, .05):
         assert drive.update(t, .3737, 0., .03, True) == (0., 0.)
-    assert drive.update(.9, .3737, 0., .03, True) == (.27, 0.)
+    assert drive.update(.9, .3737, 0., .03, True) == (.28, 0.)
     assert drive.phase == "向前补走一步"
     assert drive.update(.95, distance, 0., .03, grounded) == (0., 0.)
     for t in np.arange(1., 1.8, .05):
