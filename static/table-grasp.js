@@ -35,6 +35,9 @@ const demoTask = (() => {
     if (task.gripper_stop_error) return ['夹爪停止未确认', task.gripper_stop_error, 'error'];
     if (task.stage === 'canceled') return [phase, task.gripper_stopped ? '夹爪控制已停止' : ''];
     if (task.error) return ['演示中断', task.error, 'error'];
+    if (task.approach_warning && ['handoff','connect','prompt'].includes(task.stage)) {
+      return [phase, task.approach_warning];
+    }
     if (task.stage === 'inference') {
       const count = task.wrist ? ` · ${task.wrist === 'left' ? '左腕' : '右腕'}验收 ${task.occupied_count}/3` : '';
       return [phase + count, task.policy_task];

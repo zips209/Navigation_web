@@ -20,7 +20,8 @@ from .step_feedback import StepFeedback
 FORWARD = .27
 RUNOUT = .096
 PERIOD = .05
-TOLERANCE = .05
+TOLERANCE = .10
+OBSTACLE_TIMEOUT = 30
 CONFIG = Path(__file__).with_suffix(".yaml")
 
 
@@ -43,8 +44,6 @@ class Approach:
             self.stopped = stamp + age
         if (stamp - self.stopped >= .8 and grounded and stamp - start >= .25
                 and np.ptp([d for _, d in self.history]) < .015):
-            if abs(distance - TABLE_EDGE_DISTANCE) > TOLERANCE:
-                raise RuntimeError(f"靠桌停稳后距桌沿 {distance:.2f} 米，超出抓取范围")
             self.done = True
         return 0.
 
@@ -132,10 +131,16 @@ class TableScene:
         self.floor = floor_plane(points)
         if self.floor is None:
             raise RuntimeError("靠桌前未识别到地面")
+        self.reference = None
+        self.prepare(points, position)
+
+    def prepare(self, points, position):
         xyz = self.above_ground(points)
         distance = imu_edge_distance(self.outline, position)
         # Check the planned corridor before excluding any table returns.
         self.check_corridor(xyz, position, self.heading_error(position, 0.), distance)
+        if self.obstacle:
+            return
         # Only objects already on this tabletop and its central support can
         # accompany the surface through the 2D monitor. Never exempt the volume.
         z = xyz[:, 2]
@@ -165,9 +170,10 @@ class TableScene:
         front = np.where(low, self.front, .245)
         side = np.where(low, self.side, .33)
         path = (x >= 0) & (x <= max(0., distance - TABLE_EDGE_DISTANCE) + front) & (abs(y) <= side)
+        self.obstacle = None
         if path.any():
             i = np.flatnonzero(path)[0]
-            raise RuntimeError(f"靠桌通道有障碍，前方 {x[i]:.2f} 米、高 {z[i]:.2f} 米")
+            self.obstacle = f"靠桌通道有障碍，前方 {x[i]:.2f} 米、高 {z[i]:.2f} 米"
         return xy
 
     def scan(self, points, position, heading, distance):
@@ -207,9 +213,8 @@ async def approach_table(node, plan, check_control, result, timeout):
 
     def status(message):
         nonlocal blocked, monitor_ready
+        blocked = message.data == 1
         monitor_ready = True
-        if message.data == 1:
-            blocked = True
 
     table = plan["table"]
     target = np.asarray([*table["outline"], [table["x"], table["y"]]])
@@ -222,6 +227,15 @@ async def approach_table(node, plan, check_control, result, timeout):
     scan = node.create_publisher(LaserScan, APPROACH_SCAN, 1)
     velocity = node.create_publisher(Twist, APPROACH_COMMAND, 1)
     scene = None
+    blocked_since = None
+
+    def wait_for_clearance(reason):
+        nonlocal blocked_since
+        velocity.publish(Twist())
+        if blocked_since is None:
+            blocked_since = time.monotonic()
+        result["approach_phase"] = f"{reason}，已停车等待障碍消失"
+
     result["approach_phase"] = "正在检查靠桌通道"
     deadline = time.monotonic() + timeout
     last = None
@@ -229,8 +243,8 @@ async def approach_table(node, plan, check_control, result, timeout):
         while time.monotonic() < deadline:
             await asyncio.sleep(.005)
             check_control()
-            if blocked:
-                raise RuntimeError("靠桌避障已要求停车")
+            if blocked_since is not None and time.monotonic() - blocked_since >= OBSTACLE_TIMEOUT:
+                raise TimeoutError(f"靠桌通道连续受阻 {OBSTACLE_TIMEOUT} 秒，已结束靠桌")
             now = node.get_clock().now().nanoseconds / 1e9
             if scene is not None and now - last > .2:
                 raise RuntimeError("靠桌点云或里程计超过 200 毫秒未更新")
@@ -257,15 +271,24 @@ async def approach_table(node, plan, check_control, result, timeout):
             heading = yaw(pose.rotation)
             last = seconds
             grounded = feedback.grounded()
-            if scene is None:
+            if scene is None or scene.reference is None:
                 if not grounded:
                     continue
-                # Freeze map -> odom at alignment. The rim can leave the lidar's
-                # vertical field of view on the last few steps.
-                geometry = target @ rotation(yaw(offset.rotation)).T + [offset.translation.x, offset.translation.y]
-                scene = TableScene(plan, geometry, xyz, position)
-                # Start the 200 ms watchdog here and reject frames captured during setup.
-                last = node.get_clock().now().nanoseconds / 1e9
+                if scene is None:
+                    # Freeze map -> odom at alignment, before the rim leaves the lidar view.
+                    geometry = target @ rotation(yaw(offset.rotation)).T + [offset.translation.x, offset.translation.y]
+                    scene = TableScene(plan, geometry, xyz, position)
+                    # Discard frames captured during floor fitting, even if the path is blocked.
+                    last = node.get_clock().now().nanoseconds / 1e9
+                else:
+                    scene.prepare(xyz, position)
+                    if not scene.obstacle:
+                        last = node.get_clock().now().nanoseconds / 1e9
+                if scene.obstacle:
+                    wait_for_clearance(scene.obstacle)
+                    continue
+                if not blocked:
+                    blocked_since = None
                 monitor_ready = False
                 result["approach_phase"] = "等待初始化后的实时点云"
                 continue
@@ -283,6 +306,10 @@ async def approach_table(node, plan, check_control, result, timeout):
             if not 0 <= age <= .2:
                 raise RuntimeError("靠桌点云时间异常")
             scan.publish(laser)
+            if scene.obstacle or blocked:
+                wait_for_clearance(scene.obstacle or "靠桌避障要求停车")
+                continue
+            blocked_since = None
             command = Twist()
             if monitor_ready:
                 command.linear.x, command.angular.z = controller.update(
@@ -291,6 +318,10 @@ async def approach_table(node, plan, check_control, result, timeout):
             check_control()
             velocity.publish(command)
             if controller.done:
+                low, high = TABLE_EDGE_DISTANCE - TOLERANCE, TABLE_EDGE_DISTANCE + TOLERANCE
+                if not low <= distance <= high:
+                    result["approach_warning"] = (
+                        f"停稳后距桌沿 {distance * 100:.1f} 厘米，超出 {low * 100:.0f}～{high * 100:.0f} 厘米范围，继续抓取")
                 return
         raise TimeoutError("等待靠桌点云、落脚反馈或到达超时")
     finally:

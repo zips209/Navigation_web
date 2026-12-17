@@ -25,8 +25,12 @@ def test_planned_outline_does_not_require_a_visible_or_matching_rim(edge):
 
 
 def test_initial_corridor_check_without_visible_rim():
-    with pytest.raises(RuntimeError, match="通道有障碍"):
-        scene(reference=[[.7, .1, .5]], edge=None)
+    table = scene(reference=[[.7, .1, .5]], edge=None)
+    assert "通道有障碍" in table.obstacle
+    assert table.reference is None
+    table.prepare(np.array([[1.4, 0., .35]]), np.zeros(2))
+    assert table.obstacle is None
+    assert table.reference.n == 1
 
 
 @pytest.mark.parametrize("sign", [-1, 1])
@@ -80,7 +84,8 @@ def test_arrival_rechecks_heading_after_forward_stop(angle, accepted):
         assert controller.update(1.05, .30, error, .1, True)[1] * angle > 0
 
 
-def test_slow_initialization_discards_buffered_clouds_but_live_timeout_still_stops(monkeypatch):
+@pytest.fixture
+def approach_io(monkeypatch):
     from geometry_msgs.msg import TransformStamped
     from rclpy.time import Time
     from sensor_msgs.msg import PointCloud2
@@ -96,43 +101,86 @@ def test_slow_initialization_discards_buffered_clouds_but_live_timeout_still_sto
     monkeypatch.setattr("tf2_ros.Buffer", lambda: Mock(lookup_transform=Mock(return_value=transform)))
     monkeypatch.setattr("tf2_ros.TransformListener", Mock())
     monkeypatch.setattr(approach, "StepFeedback", Mock())
-    monkeypatch.setattr("sensor_msgs_py.point_cloud2.read_points_numpy",
-                        lambda *a, **kw: np.array([[2., 0., .75]]))
-    clock = node.get_clock()
-    now = 0
-    clock.now.side_effect = lambda: Time(nanoseconds=now * 1_000_000)
+    io = SimpleNamespace(now=0, points=np.array([[2., 0., .75]]), result={}, velocity=velocity, scan=scan)
+    monkeypatch.setattr("sensor_msgs_py.point_cloud2.read_points_numpy", lambda *a, **kw: io.points)
+    node.get_clock().now.side_effect = lambda: Time(nanoseconds=io.now * 1_000_000)
+    monkeypatch.setattr(approach, "time", SimpleNamespace(monotonic=lambda: io.now / 1000))
     table = scene()
+    plan = dict(table=dict(outline=table.outline.tolist(), x=1.4, y=0., height=.75),
+                footprint=[[-.08, -.18], [.383, .18]])
+
+    def run(frames):
+        async def feed(delay):
+            if delay == .1:
+                return
+            stamp, io.now, status = next(frames)
+            msg = PointCloud2()
+            msg.header.frame_id = "odom"
+            msg.header.stamp = Time(nanoseconds=stamp * 1_000_000).to_msg()
+            callbacks["/cloud_registered"](msg)
+            if status is not None:
+                callbacks[approach.APPROACH_STATUS](SimpleNamespace(data=status))
+
+        monkeypatch.setattr(approach.asyncio, "sleep", feed)
+        asyncio.run(approach_table(node, plan, lambda: None, io.result, 600.))
+
+    io.run = run
+    return io
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_slow_initialization_discards_buffered_clouds_but_live_timeout_still_stops(monkeypatch, approach_io, blocked):
+    from rclpy.time import Time
+    from plugins.bxi_table_grasp import approach
+    io = approach_io
+    table = scene(reference=[[.7, .1, .5]] if blocked else [])
 
     def build(*args):
-        nonlocal now
-        now += 350  # Simulate synchronous initialization on a frame already 80 ms old.
+        io.now += 350  # Simulate synchronous initialization on a frame already 80 ms old.
         return table
 
     monkeypatch.setattr(approach, "TableScene", build)
     # The first frame starts setup immediately. Discard the queued 2400 ms frame.
-    frames = iter([(2000, 2080), (2400, 2480), (2450, 2530),
-                   (2500, 2580), (2550, 2630), (2550, 2751)])
-
-    async def feed(delay):
-        nonlocal now
-        if delay == .1:  # Shutdown after the final zero.
-            return
-        stamp, now = next(frames)
-        msg = PointCloud2()
-        msg.header.frame_id = "odom"
-        msg.header.stamp = Time(nanoseconds=stamp * 1_000_000).to_msg()
-        callbacks["/cloud_registered"](msg)
-        if stamp >= 2500:
-            callbacks[approach.APPROACH_STATUS](SimpleNamespace(data=0))
-
-    plan = dict(table=dict(outline=table.outline.tolist(), x=1.4, y=0.))
-    monkeypatch.setattr(approach.asyncio, "sleep", feed)
     with pytest.raises(RuntimeError, match="200 毫秒"):
-        asyncio.run(approach_table(node, plan, lambda: None, {}, 3.))
+        io.run(iter([(2000, 2080, None), (2400, 2480, None), (2450, 2530, None),
+                     (2500, 2580, 0), (2550, 2630, 0), (2550, 2751, 0)]))
     stamps = [Time.from_msg(c.args[0].header.stamp).nanoseconds // 1_000_000
-              for c in scan.publish.call_args_list]
-    assert stamps == [2450, 2500, 2550]
-    assert [c.args[0].linear.x for c in velocity.publish.call_args_list] == [0., 0., .27, 0.]
+              for c in io.scan.publish.call_args_list]
+    # When blocked, reference setup finishes at 2530 ms and discards the 2500 ms frame.
+    assert stamps == ([2550] if blocked else [2450, 2500, 2550])
+    speeds = [c.args[0].linear.x for c in io.velocity.publish.call_args_list]
+    assert speeds == ([0., 0., 0.] if blocked else [0., 0., .27, 0.])
+
+
+@pytest.mark.parametrize("source", ["point", "monitor"])
+def test_obstacle_at_start_and_during_walk_resumes_then_times_out(approach_io, source):
+    io = approach_io
+    floor = [[x, y, 0.] for x in np.arange(-1., 2., .2) for y in np.arange(-1., 1., .2)]
+
+    def frames():
+        io.points = np.array([*floor, [.7, .1, .5]])
+        yield 1000, 1030, None
+        assert "等待障碍消失" in io.result["approach_phase"]
+        io.points = np.array(floor)
+        yield 1050, 1080, None
+        yield 1100, 1130, 0
+        yield 1150, 1180, 0
+        io.points = np.array([[.7, .1, .5]])
+        yield 1200, 1230, 0
+        io.points = np.array([[2., 0., .75]])
+        yield 1250, 1280, 1
+        yield 1300, 1330, 0
+        assert [c.args[0].linear.x for c in io.velocity.publish.call_args_list] == [0., 0., .27, 0., 0., .27]
+        if source == "point":
+            io.points = np.array([[.7, .1, .5]])
+        for stamp in range(1350, 31500, 100):
+            yield stamp, stamp + 30, int(source == "monitor")
+
+    with pytest.raises(TimeoutError, match="连续受阻 30 秒"):
+        io.run(frames())
+    assert io.now == 31380
+    assert all(c.args[0].linear.x == c.args[0].angular.z == 0.
+               for c in io.velocity.publish.call_args_list[6:])
 
 
 def test_private_scan_recognizes_table_plane_without_hiding_new_obstacles():
@@ -149,13 +197,15 @@ def test_private_scan_recognizes_table_plane_without_hiding_new_obstacles():
 
 @pytest.mark.parametrize("point", [[1.01, .1, .35], [.94, 0., .75], [.70, .29, 1.25]])
 def test_swept_body_checks_low_legs_rim_and_arm_height(point):
-    with pytest.raises(RuntimeError, match="通道有障碍"):
-        scene().scan(np.array([point]), np.zeros(2), 0., 1.)
+    table = scene()
+    table.scan(np.array([point]), np.zeros(2), 0., 1.)
+    assert "通道有障碍" in table.obstacle
 
 
 def test_even_known_table_cannot_intrude_into_the_body():
-    with pytest.raises(RuntimeError, match="通道有障碍"):
-        scene().scan(np.array([[1., 0., .75]]), np.array([.76, 0.]), 0., .24)
+    table = scene()
+    table.scan(np.array([[1., 0., .75]]), np.array([.76, 0.]), 0., .24)
+    assert "通道有障碍" in table.obstacle
 
 
 def test_latency_changes_braking_and_zero_latches_until_stable_landing():
@@ -172,11 +222,17 @@ def test_latency_changes_braking_and_zero_latches_until_stable_landing():
     assert late.done
 
 
-def test_stop_outside_grasp_range_is_not_arrival():
-    drive = Approach()
-    with pytest.raises(RuntimeError, match="超出抓取范围"):
-        for stamp in np.arange(0., 1.5, .05):
-            drive.update(stamp, .38, .06, True)
+@pytest.mark.parametrize("distance, warning", [(.19, True), (.20, False), (.38, False), (.40, False), (.41, True)])
+def test_stop_outside_range_warns_and_finishes(monkeypatch, approach_io, distance, warning):
+    io = approach_io
+    monkeypatch.setattr("plugins.bxi_table_grasp.approach.TableScene", Mock(return_value=scene()))
+    monkeypatch.setattr("plugins.bxi_table_grasp.approach.imu_edge_distance",
+                        lambda *_: .30 if io.now < 1200 else distance)
+    io.run((stamp, stamp + 30, 0) for stamp in range(1000, 2300, 50))
+    assert io.result["edge_distance"] == distance
+    assert ("approach_warning" in io.result) == warning
+    if warning:
+        assert "超出 20～40 厘米范围" in io.result["approach_warning"]
 
 
 @pytest.mark.skipif(not (PREFIX / "share/bxi_example_py_elf3").exists(), reason="ELF3 assets unavailable")

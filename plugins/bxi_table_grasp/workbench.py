@@ -84,6 +84,8 @@ class WorkbenchNavigation(BxiNavigation):
             await approach_table(node, plan, check_monitor,
                                  self.result, self.config["arrival_timeout_s"])
         check_control()
+        if self.result.get("approach_warning"):
+            adapter.note(self.result["approach_warning"], "warning")
 
     async def wait_for_single_goal(self, label, submit, *, deadline=None, map_id=None):
         adapter = self.adapter
@@ -350,7 +352,8 @@ class WorkbenchGrasp:
 
     def publish(self, result, robot=None):
         fields = ("stage", "task_id", "target", "model_id", "model_source", "policy_task", "attempt", "decision", "reason", "error",
-                  "gripper_stopped", "gripper_stop_error", "wrist", "occupied_count", "approach_phase", "edge_distance")
+                  "gripper_stopped", "gripper_stop_error", "wrist", "occupied_count", "approach_phase", "edge_distance",
+                  "approach_warning")
         payload = {field: result[field] for field in fields if field in result}
         delivery = result.get("delivery") or {}
         payload["delivery_status"] = delivery.get("status")
