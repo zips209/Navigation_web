@@ -318,6 +318,34 @@ def test_disconnected_backend_does_not_claim_localization_valid(adapter):
     assert adapter.snapshot()['localized_map'] is None
 
 
+@pytest.mark.parametrize('mode, frame', [('navigation','map'), ('new_mapping','odom'), ('extend_mapping','map')])
+def test_pose_uses_lidar_imu_z_in_display_frame(adapter, mode, frame):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from tf2_ros import ExtrapolationException, LookupException
+    from transforms import FrameTransforms
+
+    adapter.runtime['current_mode'] = mode
+    adapter._visual_after_ms = 0
+    tf = adapter._tf = FrameTransforms.__new__(FrameTransforms)
+    def pose(z):
+        return SimpleNamespace(transform=SimpleNamespace(translation=SimpleNamespace(z=z)))
+    lookup = Mock(side_effect=[pose(-.066), ExtrapolationException(), pose(0.), LookupException()])
+    tf.buffer = SimpleNamespace(lookup_transform=lookup)
+    event = dict(type='nav.pose', payload=dict(x=2., y=1., yaw=.4, stamp_ms=1234))
+    adapter.receive(event)
+    target, source, stamp = lookup.call_args.args
+    assert (target, source, stamp.nanoseconds) == (frame, 'base_link', 1234000000)
+    assert adapter.motion_snapshot()['pose']['z'] == -.066
+    assert adapter.pose_args(adapter.pose) == dict(x=2., y=1., yaw=.4)
+    adapter.receive(event)
+    assert lookup.call_args.args[2].nanoseconds == 0
+    assert adapter.snapshot()['pose']['z'] == 0.
+    adapter.receive(event)
+    assert adapter.motion_snapshot()['pose']['z'] is None
+    assert list(adapter.trajectory) == [[2., 1., 0]]
+
+
 def test_cloud_transform_uses_measurement_time(adapter):
     adapter._visual_after_ms=0
     class Transform:

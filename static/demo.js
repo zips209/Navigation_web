@@ -25,7 +25,7 @@ function renderDemoEndpoint(loaded,editable){
   $('demo-end-cancel').disabled=busy;
 }
 on('demo-end-current',()=>{
-  demoEndDraft={...state.pose};
+  demoEndDraft={...state.pose,z:0};
   stopPicking();
   notice('已记录机器人此刻的位置和朝向，请核对后保存。');
 });

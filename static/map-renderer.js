@@ -17,9 +17,13 @@ const {draw, fit, setPoseTarget, unproject, hitAt, heightRange, heightColorCss} 
   function overlayPoint(x,y,height=0){
     return [x,y,floorZ(x,y)+height];
   }
+  // Only the robot arrow uses absolute IMU Z. Until TF arrives, keep it on the floor.
+  function robotZ(p){
+    return p.z??floorZ(p.x,p.y);
+  }
   function setPoseTarget(p){
     if(!p){poseTarget=null;poseDisplay=null;if(poseAnimId){cancelAnimationFrame(poseAnimId);poseAnimId=0;}draw();return;}
-    const next={x:p.x,y:p.y,z:p.z||0,yaw:p.yaw||0};
+    const next={x:p.x,y:p.y,z:p.z,yaw:p.yaw||0};
     if(!poseDisplay||Math.hypot(next.x-poseDisplay.x,next.y-poseDisplay.y)>1.5){
       poseTarget=next;poseDisplay={...next};
       draw();return;
@@ -33,12 +37,13 @@ const {draw, fit, setPoseTarget, unproject, hitAt, heightRange, heightColorCss} 
     const dt=Math.min(0.1,Math.max(0.001,(now-poseLastTime)/1000));
     poseLastTime=now;
     const alpha=1-Math.exp(-dt/0.085);
-    const dx=poseTarget.x-poseDisplay.x,dy=poseTarget.y-poseDisplay.y,dz=(poseTarget.z||0)-(poseDisplay.z||0);
+    const dx=poseTarget.x-poseDisplay.x,dy=poseTarget.y-poseDisplay.y;
+    const dz=poseTarget.z==null||poseDisplay.z==null?0:poseTarget.z-poseDisplay.z;
     const dyaw=Math.atan2(Math.sin(poseTarget.yaw-poseDisplay.yaw),Math.cos(poseTarget.yaw-poseDisplay.yaw));
     if(Math.hypot(dx,dy)<0.002&&Math.abs(dz)<0.002&&Math.abs(dyaw)<0.002){
       poseDisplay={...poseTarget};
     }else{
-      poseDisplay={x:poseDisplay.x+dx*alpha,y:poseDisplay.y+dy*alpha,z:(poseDisplay.z||0)+dz*alpha,yaw:poseDisplay.yaw+dyaw*alpha};
+      poseDisplay={x:poseDisplay.x+dx*alpha,y:poseDisplay.y+dy*alpha,z:dz?poseDisplay.z+dz*alpha:poseTarget.z,yaw:poseDisplay.yaw+dyaw*alpha};
       poseAnimId=requestAnimationFrame(tickPose);
     }
     draw();
@@ -78,7 +83,8 @@ const {draw, fit, setPoseTarget, unproject, hitAt, heightRange, heightColorCss} 
     }
     if(!libraryView){
       if(isMulti())waypoints.forEach((p,i)=>marker(p,'路线点 '+(i+1)));
-      marker(poseDisplay||state?.pose,'机器人位置');
+      const robot=poseDisplay||state?.pose;
+      if(robot)consider([robot.x,robot.y,robotZ(robot)],'机器人位置',12);
       marker(state?.goal,'执行目标');
       marker(selection,selectionKind==='location'?'初始位姿':'目标位姿');
       if(demoView){
@@ -478,7 +484,7 @@ const {draw, fit, setPoseTarget, unproject, hitAt, heightRange, heightColorCss} 
       }
       const edits=preview?'':JSON.stringify([multi,multi?waypoints:null,selection,selectionKind,drag?.action==='mark',
         demoView && demoEndpoint(),!!demoEndDraft]);
-      const vizKey=JSON.stringify([viz.heightColor,viz.showMap,viz.showLive,viz.liveBoost,viz.showGrid,viz.showTrajectory,viz.showFootprint,viz.pointSize,hoverWorld?.x,hoverWorld?.y,poseDisplay?.x,poseDisplay?.y,poseDisplay?.yaw]);
+      const vizKey=JSON.stringify([viz.heightColor,viz.showMap,viz.showLive,viz.liveBoost,viz.showGrid,viz.showTrajectory,viz.showFootprint,viz.pointSize,hoverWorld?.x,hoverWorld?.y,poseDisplay?.x,poseDisplay?.y,poseDisplay?.z,poseDisplay?.yaw]);
       const scene=[w,h,ratio,view3d,camera.x,camera.y,camera.z,camera.scale,camera.angle,camera.tilt,
         demoView,demoView && obstacles,demoView && demoTask.showPlan && state?.demo_plan?.id,preview,mapPoints,livePoints,cloud.floor_plane,preview?'':statusGeometry,edits,vizKey,inspectedPoint];
       if(drawnScene&&scene.every((value,index)=>value===drawnScene[index]))return;
@@ -558,7 +564,7 @@ const {draw, fit, setPoseTarget, unproject, hitAt, heightRange, heightColorCss} 
       drawPlannedPath(project,state.planned_path);
     }
     if(multi){
-      const routeStart=state?.pose&&state.bridge&&!!state.localized_map?[[state.pose.x,state.pose.y,state.pose.z||0]]:[];
+      const routeStart=state?.pose&&state.bridge&&!!state.localized_map?[[state.pose.x,state.pose.y,0]]:[];
       const routePts=[...routeStart,...waypoints.map(p=>[p.x,p.y,p.z||0])];
       line(project,routePts,'rgba(126,167,255,0.85)',2,[6,5]);
       drawRouteDistances(project,routePts);
@@ -573,8 +579,8 @@ const {draw, fit, setPoseTarget, unproject, hitAt, heightRange, heightColorCss} 
     if(demoView)drawObstacles(project,renderPose);
     if(renderPose){
       const current=state.bridge&&(state.mode==='mapping'||!!state.localized_map);
-      drawRobotFootprint(project,renderPose,current);
-      arrow(project,renderPose,current?'#34d399':'#6b7c8e',current?(state.mode==='mapping'?'建图位置':'BXI'):'历史位置');
+      drawRobotFootprint(project,{...renderPose,z:0},current);
+      arrow(projectWorld,{...renderPose,z:robotZ(renderPose)},current?'#34d399':'#6b7c8e',current?(state.mode==='mapping'?'建图位置':'BXI'):'历史位置');
     }
     const demoPlan=demoView && demoTask.showPlan && state?.demo_plan;
     const alignment=demoPlan?.alignment;

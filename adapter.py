@@ -89,6 +89,7 @@ class Adapter:
         raise ValueError('网页服务正在停止，请刷新后重试开始建图。')
 
     def start(self):
+        self._cloud_transforms()
         for fn in (self._poll,self._websocket,self._control_worker):threading.Thread(target=fn,daemon=True).start()
 
     def receive_gait(self,state):
@@ -284,7 +285,9 @@ class Adapter:
                 if self.pending=='relocate' or p.get('stamp_ms',self._visual_after_ms)<self._visual_after_ms:return
             if kind=='nav.pose':
                 if not all(isinstance(p.get(k),(int,float)) and math.isfinite(p[k]) for k in ['x','y','yaw']):return
-                self.pose=dict(x=p['x'],y=p['y'],yaw=p['yaw'],z=0);self.pose_received=time.monotonic()
+                frame='odom' if self.runtime.get('current_mode')=='new_mapping' else 'map'
+                z=self._tf.imu_z(frame, p.get('stamp_ms')) if self._tf is not None else None
+                self.pose=dict(x=p['x'],y=p['y'],yaw=p['yaw'],z=z);self.pose_received=time.monotonic()
                 point=[p['x'],p['y'],0]
                 if not self.trajectory or point!=self.trajectory[-1]:self.trajectory.append(point)
                 self._notify_motion()

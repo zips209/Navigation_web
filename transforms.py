@@ -16,6 +16,22 @@ class FrameTransforms:
         self.executor=SingleThreadedExecutor(context=self.context);self.executor.add_node(self.node)
         threading.Thread(target=self.executor.spin,daemon=True).start()
 
+    def imu_z(self, frame, stamp_ms):
+        """Point-LIO's body_raw and base_link share the lidar IMU origin."""
+        from rclpy.time import Time
+        from tf2_ros import ExtrapolationException, TransformException
+
+        stamp = Time(nanoseconds=int(stamp_ms * 1_000_000)) if stamp_ms is not None else Time()
+        try:
+            try:
+                pose = self.buffer.lookup_transform(frame, 'base_link', stamp)
+            except ExtrapolationException:
+                # The gateway can timestamp a pose ahead of the newest lidar frame.
+                pose = self.buffer.lookup_transform(frame, 'base_link', Time())
+        except TransformException:
+            return None
+        return pose.transform.translation.z
+
     def subscribe_registered(self, receive):
         from rclpy.qos import qos_profile_sensor_data
         from sensor_msgs.msg import PointCloud2

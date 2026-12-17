@@ -276,6 +276,17 @@ with tempfile.TemporaryDirectory() as temp,sync_playwright() as p:
         assert markers[:4] == [['机器人位置',-136,52,211,153], ['1 米对齐点',-135,101,221,207],
                                ['目标 · 停靠朝向',-133,247,208,112], ['现场桌心',-57,101,221,207]], markers
         assert markers[4][:2] == ['地图点',-61]
+        # Only Z changes. The IMU arrow must move independently of the floor overlays.
+        for z in (-.06, 0.):
+            a._tf = SimpleNamespace(imu_z=lambda frame, stamp: z)
+            a.receive({'type':'nav.pose','payload':{'x':2,'y':1,'yaw':0}})
+            page.wait_for_function("""z => {
+              const x=canvas.clientWidth/2-100, y=canvas.clientHeight/2-(1+z)*100;
+              const hit=hitAt({x,y});
+              const pixel=canvas.getContext('2d').getImageData(x-4,y,1,1).data;
+              return hit?.label==='机器人位置' && hit.point[2]===z && pixel[1]===211 &&
+                hitAt({x:x+60,y:canvas.clientHeight/2+35})?.label==='1 米对齐点';
+            }""", arg=z, timeout=5000)
         page.locator('#two-d').click()
         assert page.evaluate("() => hitAt({x:canvas.clientWidth/2-100,y:canvas.clientHeight/2})?.label==='机器人位置'")
         server.grasp.publish(dict(stage='table_approach',task_id=task_id,approach_phase='直线接近',edge_distance=.57))
