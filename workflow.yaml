@@ -10,6 +10,9 @@ table_detection:
 approach:
   timeout_s: 600
   target_edge_distance_m: 0.225
+  # 停稳后距桌沿的接受范围，单位为米。
+  min_edge_distance_m: 0.20
+  max_edge_distance_m: 0.28
   forward_speed_mps: 0.27
   step_speed_mps: 0.30
   alignment_tolerance_deg: 15

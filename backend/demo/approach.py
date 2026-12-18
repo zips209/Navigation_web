@@ -12,7 +12,6 @@ from backend.robot.perception.geometry import rotation, yaw
 from .step_feedback import StepFeedback
 
 
-EDGE_TOLERANCE = .025
 
 # Navigation gateway divides positive x by 1.2. ELF3 at 0.225 continues
 # about 9.6 cm after zero in the flat-floor simulation (head lidar origin).
@@ -27,11 +26,12 @@ MAX_AGE = .2
 
 
 class Approach:
-    def __init__(self, correction=False, *, target=None):
+    def __init__(self, correction=False, *, target=None, max_distance=None):
         self.correction = correction
         config = load_workflow()["approach"]
         self.forward = config["step_speed_mps" if correction else "forward_speed_mps"]
         self.target = config["target_edge_distance_m"] if target is None else target
+        self.max_distance = config["max_edge_distance_m"] if max_distance is None else max_distance
         self.started = None
         self.walking = False
         self.history = deque()
@@ -47,7 +47,7 @@ class Approach:
         now = stamp + age
         if self.started is None:
             self.started = now
-            if distance <= self.target + EDGE_TOLERANCE:
+            if distance <= self.max_distance:
                 self.stopped = now
         if self.stopped is None:
             self.walking = self.walking or not grounded
@@ -73,6 +73,8 @@ class TableApproach:
     def __init__(self):
         config = load_workflow()["approach"]
         self.target = config["target_edge_distance_m"]
+        self.min_distance = config["min_edge_distance_m"]
+        self.max_distance = config["max_edge_distance_m"]
         self.tolerance = radians(config["alignment_tolerance_deg"])
         # Once turning, aim near the center so rebound won't immediately retrigger a turn.
         self.turn_target = min(self.tolerance, radians(3))
@@ -96,8 +98,8 @@ class TableApproach:
                 self.phase = "正在停稳准备重新对准"
             else:
                 speed = self.drive.update(stamp, distance, age, grounded)
-                if self.drive.done and abs(error) <= self.tolerance and distance > self.target + EDGE_TOLERANCE:
-                    self.drive = Approach(correction=True, target=self.target)
+                if self.drive.done and abs(error) <= self.tolerance and distance > self.max_distance:
+                    self.drive = Approach(correction=True, target=self.target, max_distance=self.max_distance)
                     speed = self.drive.update(stamp, distance, age, grounded)
                 self.phase = "正在确认停稳"
                 if speed:
@@ -129,7 +131,7 @@ class TableApproach:
                 return 0., 0.
             if abs(error) <= target:
                 self.rebound = 0.
-                self.drive = Approach(target=self.target)
+                self.drive = Approach(target=self.target, max_distance=self.max_distance)
                 self.phase = "已对准桌心"
                 return 0., 0.
             self.phase = "正在对准桌心"
@@ -255,7 +257,7 @@ async def approach_table(node, plan, check_control, result, timeout):
                 continue
             velocity.publish(command)
             if controller.done:
-                near, far = controller.target - EDGE_TOLERANCE, controller.target + EDGE_TOLERANCE
+                near, far = controller.min_distance, controller.max_distance
                 if not near <= distance <= far:
                     result["approach_warning"] = (
                         f"停稳后距桌沿 {distance * 100:.1f} 厘米，超出 {near * 100:.0f}～{far * 100:.0f} 厘米范围，继续抓取")

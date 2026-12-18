@@ -224,8 +224,9 @@ def test_latency_changes_braking_and_zero_latches_until_stable_landing():
     assert late.done
 
 
-@pytest.mark.parametrize("distance, warning", [(.19, True), (.20, False), (.25, False)])
-def test_stop_in_range_or_too_near_finishes_without_advancing(monkeypatch, approach_io, distance, warning):
+@pytest.mark.parametrize("distance, warning", [(.20, True), (.21, False), (.27, False)])
+def test_stop_in_range_or_too_near_finishes_without_advancing(monkeypatch, approach_io, step_config, distance, warning):
+    step_config(min_edge_distance_m=.21, max_edge_distance_m=.27)
     io = approach_io
     monkeypatch.setattr("backend.demo.approach.imu_edge_distance", lambda *_: distance)
     io.run((stamp, stamp + 30) for stamp in range(1000, 3000, 50))
@@ -266,7 +267,7 @@ def test_repeat_corrections_reload_speed_and_finish_on_settled_distance(step_con
     drive.update(0., .50, 0., .03, True)
     drive.update(.05, .50, 0., .03, True)
     assert drive.update(.35, .315, 0., .03, False) == (0., 0.)
-    for start, speed, settled in [(1.2, .28, .35), (3.05, .29, .276)]:
+    for start, speed, settled in [(1.2, .28, .35), (3.05, .29, .281)]:
         step_config(step_speed_mps=speed)
         for n in range(6, 0, -1):
             assert drive.update(start - n*.05, settled, 0., .03, True) == (0., 0.)
@@ -335,7 +336,7 @@ def test_delayed_elf3_closed_loop(start, delay_ms, angle):
     if angle:
         assert abs(errors[-1]) <= drive.tolerance
     assert min(samples) >= .175
-    assert .20 <= samples[-1] <= .25
+    assert .20 <= samples[-1] <= .28
 
 
 def test_retreat_uses_current_odometry_to_clear_table_edge():
