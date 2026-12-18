@@ -42,7 +42,7 @@ def test_prompt_is_an_exact_option_from_three_views(choice):
 def test_demo_uses_resident_model_and_uses_selected_gripper_feedback(tmp_path, monkeypatch):
     config = dict(model_id="default", follow_data_platform_model=True, policy_task="原始配置", target="水瓶",
                   robot_ip="elf3-49.local", bootstrap_port=8089, inference_url="http://gpu:18088",
-                  qwen_timeout_s=1, attempt_timeout_s=1, bxi={"deployment_timeout_s": 1}, operations_timeout_s=1)
+                  qwen_timeout_s=1, bxi={"deployment_timeout_s": 1}, operations_timeout_s=1)
     starts, decisions = [], []
     addresses = iter(["192.168.2.126", "192.168.2.127"])
     def resolve(host):
@@ -114,7 +114,7 @@ def test_demo_uses_resident_model_and_uses_selected_gripper_feedback(tmp_path, m
         assert result["model_id"] == model and result["model_source"] == "server"
         Navigation.gripper.wait_for_blocked.assert_awaited_once_with(side, 1)
         assert result["decision"] == "success" and result["evidence"] == {side: evidence}
-        assert result["policy_task"] == prompt and result["attempt"] == 1
+        assert result["policy_task"] == prompt
         assert result["prompt"]["qwen_ms"] == 400 and result["stage"] == "complete"
 
     asyncio.run(run("dual", "左手抓瓶子"))
@@ -168,36 +168,30 @@ def test_feedback_check_does_not_block_status_and_cancels_on_session_change(tmp_
         state = dict(table_grasp_plugin=True, connection="connected", connection_id="a",
                      robot={"session_id": "session"}, generation=1, running=True, model_ready=True,
                      accepted_action_count=1)
-        config = dict(model_id="demo", inference_url="http://gpu", attempt_timeout_s=5, qwen_timeout_s=5)
+        config = dict(model_id="demo", inference_url="http://gpu", qwen_timeout_s=5)
         async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
             nav = AsyncMock()
             nav.gripper.wait_for_blocked.side_effect = verify
             task = GraspTask(client, nav, config, "test", {"wrist": "right"}, tmp_path)
             with pytest.raises(RuntimeError, match="会话改变"):
-                await asyncio.wait_for(task.wait_for_attempt(state, ("a", "session", 1), 0), 1)
+                await asyncio.wait_for(task.wait_for_grasp(state, ("a", "session", 1), 0), 1)
         assert closed.is_set()
 
     asyncio.run(run())
 
 
-def test_retry_keeps_prompt_but_restarts_verification(tmp_path):
+def test_grasp_continues_past_former_time_window(tmp_path):
     async def run():
-        task = GraspTask(None, None, {"inference_url": "http://gpu", "model_id": "m"},
-                         "test", {"policy_task": "左手抓瓶子"}, tmp_path)
-        def state(generation):
-            return dict(connection_id="c", generation=generation, accepted_action_count=generation,
-                        robot=dict(session_id=str(generation), phase="holding"))
-
-        async def attempt(owned, actions_before):
-            assert task.result["wrist"] == "left"
-            assert task.result["policy_task"] == "左手抓瓶子"
-            if actions_before == 0:
-                return state(1), None
-            return state(2), {"blocked_s": 1}
-
-        task.grasp_once = attempt
-        assert await task.grasp_until_verified(state(0)) == ("c", "2", 2)
-        assert task.result["attempt"] == 2
+        state = dict(connection_id="c", generation=0, running=True, accepted_action_count=0,
+                     robot=dict(session_id="s"))
+        nav = AsyncMock()
+        evidence = {"blocked_s": 1}
+        nav.gripper.wait_for_blocked.return_value = evidence
+        task = GraspTask(None, nav, {"inference_url": "http://gpu", "attempt_timeout_s": 0},
+                         "test", {"wrist": "right"}, tmp_path)
+        task.status = AsyncMock(return_value=dict(state, accepted_action_count=1))
+        assert await asyncio.wait_for(task.wait_for_grasp(state, ("c", "s", 0), 0), 2) == evidence
+        nav.gripper.wait_for_blocked.assert_awaited_once()
 
     asyncio.run(run())
 

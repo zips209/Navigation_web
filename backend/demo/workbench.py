@@ -451,7 +451,7 @@ class WorkbenchGrasp:
                 logging.warning("抓取任务 %s 的导航速度记录退出码为 %s", job.identifier, exit_code)
 
     def publish(self, result, robot=None):
-        fields = ("stage", "task_id", "target", "model_id", "model_source", "policy_task", "attempt", "decision", "reason", "error",
+        fields = ("stage", "task_id", "target", "model_id", "model_source", "policy_task", "decision", "reason", "error",
                   "gripper_stopped", "gripper_stop_error", "normal_confirmed", "wrist", "approach_phase", "edge_distance",
                   "approach_warning")
         payload = {field: result[field] for field in fields if field in result}

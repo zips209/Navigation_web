@@ -282,20 +282,10 @@ class GraspTask:
     async def grasp_until_verified(self, current):
         side = grasp_wrist(self.result["policy_task"])
         self.result["wrist"] = side
-        attempt = 0
-        while True:
-            self.check_end_demo()
-            attempt += 1
-            self.result.update(stage="inference", attempt=attempt)
-            owned = identity(current)
-            current, evidence = await self.grasp_once(owned, current["accepted_action_count"])
-            hold_identity = self.confirm_hold(owned, current)
-            if evidence is not None:
-                self.result.update(decision="success", completion_trigger="gripper_blocked",
-                                   evidence={side: evidence})
-                return hold_identity
+        self.result["stage"] = "inference"
+        owned = identity(current)
+        actions_before = current["accepted_action_count"]
 
-    async def grasp_once(self, owned, actions_before):
         def ready(state):
             self.check_end_demo()
             if identity(state) != owned:
@@ -305,9 +295,11 @@ class GraspTask:
 
         await after(self.status, ready, self.config["operations_timeout_s"], "推理工作进程空闲")
         running = await self.command("start", model_id=self.model_id, task=self.result["policy_task"])
-        evidence = await self.wait_for_attempt(running, owned, actions_before)
+        evidence = await self.wait_for_grasp(running, owned, actions_before)
         self.result["stage"] = "hold"
-        return await self.command("stop"), evidence
+        held = self.confirm_hold(owned, await self.command("stop"))
+        self.result.update(decision="success", completion_trigger="gripper_blocked", evidence={side: evidence})
+        return held
 
     async def retract_and_return(self, owned):
         def prepared(state):
@@ -353,8 +345,7 @@ class GraspTask:
             delivery["status"] = "interrupted"
             raise
 
-    async def wait_for_attempt(self, state, owned, actions_before):
-        deadline = time.monotonic() + self.config["attempt_timeout_s"]
+    async def wait_for_grasp(self, state, owned, actions_before):
         checking = None
         try:
             while True:
@@ -363,10 +354,6 @@ class GraspTask:
                     raise RuntimeError(f"本轮推理已中断：{state.get('last_error') or '会话改变'}")
                 if checking is not None and checking.done():
                     return checking.result()
-                if time.monotonic() >= deadline:
-                    if state["accepted_action_count"] <= actions_before:
-                        raise RuntimeError("执行窗口结束，机器人未接受抓取动作")
-                    return None
                 if checking is None and state["accepted_action_count"] > actions_before:
                     checking = asyncio.create_task(self.navigation.gripper.wait_for_blocked(
                         self.result["wrist"], self.config.get("gripper_blocked_s", 1.0)))

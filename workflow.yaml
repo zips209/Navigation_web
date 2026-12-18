@@ -18,7 +18,6 @@ approach:
 grasp:
   deployment_timeout_s: 45
   operations_timeout_s: 180
-  attempt_timeout_s: 20
   camera_timeout_s: 8
   qwen_timeout_s: 30
   gripper_blocked_s: 1.0

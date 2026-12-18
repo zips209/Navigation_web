@@ -45,7 +45,7 @@ def test_operator_termination_finishes_retraction_before_gripper_cleanup(termina
         nav = SimpleNamespace(gripper=SimpleNamespace(stop_control=stop), return_to_normal=normal,
                               require_localized=AsyncMock())
         config = dict(inference_url="http://test", delivery=dict(map_id="demo"),
-                      operations_timeout_s=1, attempt_timeout_s=1)
+                      operations_timeout_s=1)
         task = GraspTask(None, nav, config, "", dict(policy_task="抓瓶子"), None,
                          cancel_requested=lambda: terminate_at in events)
         task.check_standby = AsyncMock()
@@ -66,18 +66,20 @@ def test_operator_termination_finishes_retraction_before_gripper_cleanup(termina
 
 def test_start_waits_until_previous_worker_job_finishes():
     async def run():
-        state = dict(connection_id="demo", robot=dict(session_id="b"), generation=1,
+        state = dict(connection_id="demo", robot=dict(session_id="b"), generation=1, accepted_action_count=0,
                      model_ready=True, loaded_model_id="model")
         config = dict(inference_url="http://test", operations_timeout_s=1)
         task = GraspTask(None, None, config, "", dict(policy_task="抓瓶子"), None)
         task.status = AsyncMock(side_effect=[dict(state, model_busy=True), dict(state, model_busy=False)])
-        task.wait_for_attempt = AsyncMock(return_value=None)
+        task.wait_for_grasp = AsyncMock(return_value={"blocked_s": 1})
 
         async def command(action, **kwargs):
             assert task.status.await_count == 2
+            if action == "stop":
+                return dict(state, generation=2, robot=dict(session_id="c", phase="holding"))
             return state
 
         task.command = command
-        await task.grasp_once(("demo", "b", 1), 0)
+        await task.grasp_until_verified(state)
 
     asyncio.run(run())

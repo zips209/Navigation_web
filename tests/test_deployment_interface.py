@@ -245,7 +245,7 @@ def test_demo_stops_gripper_on_arrival_or_termination(tmp_path, outcome):
                 raise RuntimeError("导航未到达")
 
     async def run():
-        config = dict(model_id="demo", policy_task="抓瓶子", qwen_timeout_s=1, attempt_timeout_s=1,
+        config = dict(model_id="demo", policy_task="抓瓶子", qwen_timeout_s=1,
                       robot_ip="localhost", bootstrap_port=8089, inference_url="http://localhost",
                       bxi={"deployment_timeout_s": 1}, operations_timeout_s=1,
                       delivery={"map_id": "demo", "goal": {"x": 2, "y": 3, "yaw": -.5}},
