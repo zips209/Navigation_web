@@ -54,7 +54,7 @@ git log -1 --oneline
 
 ## 运行环境
 
-本机使用 ROS 2 Humble、官方 RC 网关和 SLAM 导航包。开发和运行分别使用带系统包的 Python 3.10 虚拟环境。依赖统一在 `pyproject.toml` 中维护。运行环境执行 `.venv/bin/python -m pip install .`，开发环境执行 `.venv/bin/python -m pip install ".[dev]"`。ROS 使用 Domain 22、Cyclone DDS 和回环接口。
+本机使用 ROS 2 Humble、官方 RC 网关和 SLAM 导航包。开发和运行分别使用带系统包的 Python 3.10 虚拟环境。依赖统一在 `setup.py` 中维护。运行环境执行 `.venv/bin/python -m pip install .`，开发环境执行 `.venv/bin/python -m pip install ".[dev]"`。ROS 使用 Domain 22、Cyclone DDS 和回环接口。
 
 依赖或服务文件变更时，单独更新运行环境或安装已核对的服务文件。可用以下命令查看实际生效的路径和日志。
 
