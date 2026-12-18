@@ -1,15 +1,12 @@
 """Run a navigation-to-grasp task using the inference server's resident model."""
 
 import asyncio
-import base64
-from contextlib import aclosing
 import socket
 import time
 
 import httpx
 
 
-REQUIRED_POSITIVES = 3
 CARRY_STAGES = {"carry_return_to_start", "carry_retract_hands", "carry_lower_at_sides", "carry_level_head"}
 
 
@@ -50,7 +47,7 @@ def grasp_wrist(task):
 
 class GraspTask:
     def __init__(self, client, navigation, config, key, result, directory, *,
-                 capture=None, capture_prompt=None):
+                 capture_prompt=None):
         self.client = client
         self.navigation = navigation
         self.config = config
@@ -58,7 +55,6 @@ class GraspTask:
         self.api = inference_api(config)
         self.result = result
         self.directory = directory
-        self.capture = capture
         self.capture_prompt = capture_prompt
         self.robot_status = {}
         self.model_id = result.get("model_id")
@@ -233,24 +229,22 @@ class GraspTask:
         attempt = 0
         while True:
             attempt += 1
-            self.result.update(stage="inference", attempt=attempt, occupied_count=0)
+            self.result.update(stage="inference", attempt=attempt)
             owned = identity(current)
-            current, frame = await self.grasp_once(owned, current["accepted_action_count"])
+            current, evidence = await self.grasp_once(owned, current["accepted_action_count"])
             hold_identity = self.confirm_hold(owned, current)
-            if frame is not None:
-                path = self.directory / f"{side}.jpg"
-                path.write_bytes(base64.b64decode(frame["jpeg"], validate=True))
-                self.result.update(decision="success", completion_trigger="wrist_occupied",
-                                   evidence={side: {"file": path.name, "stamp_ns": frame["stamp_ns"]}})
+            if evidence is not None:
+                self.result.update(decision="success", completion_trigger="gripper_blocked",
+                                   evidence={side: evidence})
                 return hold_identity
 
     async def grasp_once(self, owned, actions_before):
         self.check_model(await self.status())
         try:
             running = await self.command("start", model_id=self.model_id, task=self.result["policy_task"])
-            frame = await self.wait_for_attempt(running, owned, actions_before)
+            evidence = await self.wait_for_attempt(running, owned, actions_before)
             self.result["stage"] = "hold"
-            return await self.command("stop"), frame
+            return await self.command("stop"), evidence
         except BaseException:
             # Reconcile a potentially delivered START on this exact connection and generation.
             try:
@@ -315,7 +309,8 @@ class GraspTask:
                         raise RuntimeError("执行窗口结束，机器人未接受抓取动作")
                     return None
                 if checking is None and state["accepted_action_count"] > actions_before:
-                    checking = asyncio.create_task(self.verify_wrist())
+                    checking = asyncio.create_task(self.navigation.gripper.wait_for_blocked(
+                        self.result["wrist"], self.config.get("gripper_blocked_s", 1.0)))
                 if checking is None:
                     await asyncio.sleep(0.15)
                 else:
@@ -325,16 +320,3 @@ class GraspTask:
             if checking is not None and not checking.done():
                 checking.cancel()
                 await asyncio.gather(checking, return_exceptions=True)
-
-    async def verify_wrist(self):
-        async with aclosing(self.capture(self.config, self.result["wrist"])) as frames:
-            async for frame in frames:
-                response = await self.client.post(
-                    self.api + "grasp-wrist", headers=self.headers, json={"image": frame["jpeg"]},
-                    timeout=self.config["qwen_timeout_s"] + 5)
-                occupied = response.raise_for_status().json()["occupied"]
-                count = self.result["occupied_count"] + 1 if occupied is True else 0
-                self.result["occupied_count"] = count
-                if count == REQUIRED_POSITIVES:
-                    return frame
-        raise RuntimeError("腕部相机画面中断")

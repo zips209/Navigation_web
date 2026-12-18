@@ -168,12 +168,6 @@ def test_demo_stops_gripper_on_arrival_or_termination(tmp_path, outcome):
         if action == "status":
             return httpx.Response(200, json=state)
         payload = json.loads(request.content)
-        if action == "grasp-wrist":
-            assert state["running"] and payload == {"image": "YQ=="}
-            events.append("verify")
-            if outcome == "verify_error":
-                raise RuntimeError("验收服务中断")
-            return httpx.Response(200, json={"occupied": True})
         events.append(action)
         if action == "connect":
             state.update(connection="connected", connection_id="demo", robot=dict(phase="ready", session_id="0"))
@@ -192,13 +186,14 @@ def test_demo_stops_gripper_on_arrival_or_termination(tmp_path, outcome):
         state["recent_commands"] = [dict(request_id=len(events), command=action, status="succeeded")]
         return httpx.Response(200, json={"request_id": len(events)})
 
-    async def capture(config, side):
-        assert side == "right"
-        for stamp in range(1, 4):
-            events.append("capture")
-            yield {"jpeg": "YQ==", "stamp_ns": stamp}
-
     class Gripper:
+        async def wait_for_blocked(self, side, duration):
+            assert side == "right" and state["running"]
+            events.append("verify")
+            if outcome == "verify_error":
+                raise RuntimeError("验收中断")
+            return {"blocked_s": duration}
+
         async def stop_control(self, connection, timeout):
             assert connection == "demo"
             events.append("stop_control")
@@ -254,7 +249,7 @@ def test_demo_stops_gripper_on_arrival_or_termination(tmp_path, outcome):
                       carry_preparation={"retreat_steps": 2})
         result = {"requests": {}, "policy_task": "抓瓶子"}
         async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
-            task = GraspTask(client, Navigation(), config, "test", result, tmp_path, capture=capture)
+            task = GraspTask(client, Navigation(), config, "test", result, tmp_path)
             task.select_prompt = AsyncMock()
             if outcome == "arrived":
                 await task.execute()
@@ -264,8 +259,7 @@ def test_demo_stops_gripper_on_arrival_or_termination(tmp_path, outcome):
                 with pytest.raises(error):
                     await task.execute()
                 assert result["stage"] != "complete"
-        checks = 1 if outcome == "verify_error" else 3
-        expected = ["table", "handoff", "connect", "start"] + ["capture", "verify"] * checks + ["stop"]
+        expected = ["table", "handoff", "connect", "start"] + ["verify"] + ["stop"]
         if outcome == "verify_error":
             assert events == expected + ["stop_control"]
             assert result["gripper_stopped"] and result["delivery"]["status"] == "skipped"

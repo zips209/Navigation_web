@@ -44,7 +44,7 @@ const demoTask = (() => {
       return [phase, task.approach_warning];
     }
     if (task.stage === 'inference') {
-      const count = task.wrist ? ` · ${task.wrist === 'left' ? '左腕' : '右腕'}验收 ${task.occupied_count}/3` : '';
+      const count = task.wrist ? ` · ${task.wrist === 'left' ? '左夹爪' : '右夹爪'}反馈验收` : '';
       return [phase + count, task.policy_task];
     }
     if (task.stage === 'complete') return [phase, task.delivery_status === 'arrived' && task.gripper_stopped ? '已到达搬运终点，夹爪控制已停止' : '', 'ready'];

@@ -15,7 +15,7 @@ from uuid import uuid4
 
 import httpx
 
-from .capture import prompt_images, wrist_frames
+from .capture import prompt_images
 from .gripper import GripperClient
 from .navigation import BxiNavigation
 from .approach import GATEWAY_COMMAND, approach_table
@@ -258,7 +258,7 @@ class WorkbenchGrasp:
         schema = client.get(config["inference_url"].rstrip("/") + "/openapi.json")
         if schema.is_success:
             paths = schema.json()["paths"]
-            required = ["grasp-prompt", "grasp-wrist"]
+            required = ["grasp-prompt"]
             if config.get("delivery"):
                 required.append("carry")
             if any("/api/v1/" + route not in paths for route in required):
@@ -427,7 +427,7 @@ class WorkbenchGrasp:
 
     def publish(self, result, robot=None):
         fields = ("stage", "task_id", "target", "model_id", "model_source", "policy_task", "attempt", "decision", "reason", "error",
-                  "gripper_stopped", "gripper_stop_error", "wrist", "occupied_count", "approach_phase", "edge_distance",
+                  "gripper_stopped", "gripper_stop_error", "wrist", "approach_phase", "edge_distance",
                   "approach_warning")
         payload = {field: result[field] for field in fields if field in result}
         delivery = result.get("delivery") or {}
@@ -448,7 +448,6 @@ class WorkbenchGrasp:
         async with httpx.AsyncClient(timeout=5, trust_env=False) as client:
             navigation = WorkbenchNavigation(client, self.adapter, config["bxi"], plan_id, self.gripper, result, job.cancel)
             task = GraspTask(client, navigation, config, key, result, directory,
-                             capture=partial(wrist_frames, self.adapter.ownership.node),
                              capture_prompt=partial(prompt_images, self.adapter.ownership.node))
             execution = asyncio.create_task(task.execute())
             try:

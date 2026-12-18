@@ -72,7 +72,7 @@ sudo journalctl -u bxi-navigation-web.service -n 50
 - 点击「演示初始化」时，ELF3 并行启动地图加载与定位、推理服务器连接。连接复用 HTTP 客户端，每 2 秒读取 `GET /api/v1/status`，Demo 面板显示连接和模型状态。以 `model_ready` 和 `loaded_model_id` 确认常驻模型，必要时从 `GET /api/v1/models` 补全显示名。初始化与前往桌前期间只查询状态和接口信息，不推流。开始演示时重新核对，途中模型变化需重新开始。18088 提供 `grasp-prompt`、`grasp-wrist` 和搬运用的 `carry`。
 - 到达桌前才建立运动控制会话。每次连接重新解析 `robot_ip`（例如 `elf3-49.local`，也可直接填 IPv4），用同一地址检查机器人状态并请求连接。连接就绪后，从头部、左腕、右腕各取一张新图交给 `POST /api/v1/grasp-prompt`。左腕话题默认是 `/hardware/left_wrist_camera/color/image_raw`，可用 `camera_topics.left` 指定。
 - 4090 从该模型的 `task_options` 取候选，只有默认提示词时使用 `task`。千问只返回编号，后端按编号取原文。同一任务的所有 `start` 复用此提示词，下一任务重新选择。任务目录的 `result.json` 保存 `policy_task` 和 `prompt`，其中 `capture_ms` 是取帧和编码耗时，`total_ms` 是取帧到获得选择的总耗时，`qwen_ms` 包含 `load_ms`。
-- 进入模型部署状态后，通过 `GET /info` 核对 `table_grasp_carry` 和 `table_grasp_carry_sequence`。VLA 首个动作被接受后，后台只从选中手的腕部相机取新帧，未指定手的现有单臂模型使用右腕。每次用 `POST /api/v1/grasp-wrist` 发送一张图，千问只判断指间有无物体。判空或看不清时清零，连续三次有物体才停止推理并确认保持会话。原有 `attempt_timeout_s` 到期仍未成功时，复用本轮提示词重新尝试，计数从零开始。成功帧保存在任务目录的 `left.jpg` 或 `right.jpg`。
+- VLA 首个动作被接受后，监听选中夹爪的 CAN 闭合命令和电机位置反馈。目标开度在全行程 2% 以内、实测比目标大于 3% 且持续满 1 秒时，停止推理并确认保持会话。开度按现场端点标定换算。可在 `/opt/bxi/config/grasp_web.json` 顶层设置 `gripper_blocked_s` 调整持续秒数。单轮超时后沿用提示词重试。
 - 验收成功后，收臂、切回正常步态、后退和导航重试期间持续保持夹持。确认到达终点或任务结束（包括取消和异常）时，向 `/bxi/gripper/stop_control` 发送本轮连接编号。控制器停止周期指令、退出夹爪电机模式，通过 `/bxi/gripper/status` 回复 `stopped`。此过程不发送打开指令，回执仅确认控制器已停发。
 - `start.sh` 向 ROS 包索引加入主控和 SLAM 的安装前缀。运动学读取 `bxi_example_py_elf3` 的 `data/urdf/elf3.urdf` 与 `data/mujoco_simulation/elf3.xml`。导航监控程序和配置从 `nav` 包定位。更新主控后要确认 URDF 已随包安装。
 

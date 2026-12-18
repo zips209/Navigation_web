@@ -57,3 +57,69 @@ class GripperClient:
             if status.get("connection_id") == connection and status.get("phase") == "stopped":
                 return
         raise TimeoutError("未收到本次夹爪控制停止回执")
+
+    async def wait_for_blocked(self, side, duration):
+        from pathlib import Path
+        import yaml
+        from communication.msg import CANFDPacket
+        from rclpy.qos import qos_profile_sensor_data
+
+        calibration = yaml.safe_load(Path("/opt/bxi/config/calibration.yaml").read_text())["gripper"]
+        bus = 5 if side == "left" else 6
+        index = calibration["buses"].index(bus)
+        closed = calibration["closed_rad"][index]
+        span = calibration["open_rad"][index] - closed
+        detector = ClosureFeedback(duration)
+        node = self.adapter.ownership.node
+
+        def opening(data):
+            return (int.from_bytes(data, "big") * 25 / 65535 - 12.5 - closed) / span
+
+        def command(msg):
+            frame = msg.frame
+            if msg.bus == bus and (frame.can_id & 0x7ff) == 1 and frame.len == 8:
+                data = bytes(frame.data)
+                if data[:7] != b'\xff' * 7:
+                    detector.command(time.monotonic(), opening(data[:2]))
+                elif data[-1] != 0xfc:  # Periodic enable frames preserve the target.
+                    detector.command(time.monotonic(), None)
+
+        def feedback(msg):
+            frame = msg.frame
+            if msg.bus == bus and (frame.can_id & 0x7ff) == 17 and frame.len == 8 and (frame.data[0] & 0x0f) == 1:
+                detector.feedback(time.monotonic(), opening(frame.data[1:3]))
+
+        tx = node.create_subscription(CANFDPacket, "/canfd_packet/tx", command, qos_profile_sensor_data)
+        try:
+            rx = node.create_subscription(CANFDPacket, "/canfd_packet/rx", feedback, qos_profile_sensor_data)
+            try:
+                while detector.evidence is None:
+                    await asyncio.sleep(.02)
+                return detector.evidence
+            finally:
+                node.destroy_subscription(rx)
+        finally:
+            node.destroy_subscription(tx)
+
+
+class ClosureFeedback:
+    def __init__(self, duration):
+        self.duration = duration
+        self.target = self.last_command = self.last_feedback = self.since = self.evidence = None
+
+    def command(self, now, target):
+        if target is None or target > .02 or self.last_command is None or now - self.last_command > .3:
+            self.since = None
+        self.target, self.last_command = target, now
+
+    def feedback(self, now, opening):
+        if self.last_feedback is None or now - self.last_feedback > .3:
+            self.since = None
+        self.last_feedback = now
+        if (self.target is None or self.target > .02 or now - self.last_command > .3
+                or opening - self.target <= .03):
+            self.since = None
+        elif self.since is None:
+            self.since = now
+        elif now - self.since >= self.duration:
+            self.evidence = dict(target=self.target, opening=opening, blocked_s=now - self.since)
