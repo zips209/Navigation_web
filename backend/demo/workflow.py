@@ -7,7 +7,7 @@ import time
 import httpx
 
 
-CARRY_STAGES = {"carry_return_to_start", "carry_retract_hands", "carry_lower_at_sides", "carry_level_head"}
+CARRY_STAGES = {"carry_return_to_start", "carry_retract_hands", "carry_lower_at_sides", "carry_level_head", "carry_lower_and_level"}
 
 
 def inference_api(config):

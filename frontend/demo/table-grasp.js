@@ -8,7 +8,7 @@ const demoTask = (() => {
     carry_preparation:'正在准备搬运',
     carry_return_to_start:'双臂回到初始姿势',
     carry_retract_hands:'双手向后收回 10 厘米',
-    carry_lower_at_sides:'双臂下放到身体两侧',
+    carry_lower_and_level:'双臂下放、头部回平',carry_lower_at_sides:'双臂下放到身体两侧',
     carry_level_head:'头部抬起平视',carry_retreat:'正在后退',
     return_to_normal:'正在切回正常步态并交接夹爪',delivery_navigation:'正常步态 · 正在前往搬运终点',
     cancel_recovery:'正在终止抓取并复位',stop_gripper_control:'正在停止夹爪控制',complete:'演示完成',canceled:'演示已取消'};
