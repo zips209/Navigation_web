@@ -333,9 +333,9 @@ def test_workflow_controls_each_phase_independently(tmp_path, monkeypatch):
     from backend import config
 
     settings = config.load_workflow()
-    for phase, seconds in [('navigation_to_table', 10), ('approach', 20),
-                           ('retreat', 30), ('navigation_to_endpoint', 40)]:
-        settings[phase]['timeout_s'] = seconds
+    settings['navigation_timeout_s'] = 10
+    settings['approach']['timeout_s'] = 20
+    settings['retreat']['timeout_s'] = 30
     settings['retreat']['enabled'] = False
     workflow = tmp_path / 'workflow.yaml'
     workflow.write_text(yaml.safe_dump(settings))
@@ -344,7 +344,7 @@ def test_workflow_controls_each_phase_independently(tmp_path, monkeypatch):
     machine.write_text('{"bxi":{"activate_via":"waypoint","arrival_timeout_s":999}}')
     grasp = WorkbenchGrasp(SimpleNamespace(ownership=None), machine)
     current = grasp.load_config()
-    assert current['bxi'] == dict(activate_via='waypoint', table_timeout_s=10,
+    assert current['bxi'] == dict(activate_via='waypoint',
                                   approach_timeout_s=20, retreat_timeout_s=30,
-                                  arrival_timeout_s=40, deployment_timeout_s=45)
+                                  arrival_timeout_s=10, deployment_timeout_s=45)
     assert current['carry_preparation'] is False

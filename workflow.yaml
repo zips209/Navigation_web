@@ -1,11 +1,11 @@
 # Demo 各阶段的现场参数；速度为 m/s，距离为 m，超时为秒。
+# 桌前导航和终点导航共用，每段普通导航的等待上限。
+navigation_timeout_s: 300
+
 table_detection:
   stationary_scan_s: 3
   extended_scan_s: 7
   alignment_edge_distance_m: 1.0
-
-navigation_to_table:
-  timeout_s: 300
 
 approach:
   timeout_s: 600
@@ -33,4 +33,3 @@ retreat:
 
 navigation_to_endpoint:
   enabled: true
-  timeout_s: 600

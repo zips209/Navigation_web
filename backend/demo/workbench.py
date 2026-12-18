@@ -102,7 +102,7 @@ class WorkbenchNavigation(BxiNavigation):
         try:
             await asyncio.shield(submitted)
             if deadline is None:
-                deadline = time.monotonic() + self.config["table_timeout_s"]
+                deadline = time.monotonic() + self.config["arrival_timeout_s"]
             accepted = False
             while time.monotonic() < deadline:
                 self.check_movement()
@@ -245,8 +245,7 @@ class WorkbenchGrasp:
         config["bxi"] = {
             **config.get("bxi", {}),
             "deployment_timeout_s": workflow["grasp"]["deployment_timeout_s"],
-            "arrival_timeout_s": workflow["navigation_to_endpoint"]["timeout_s"],
-            "table_timeout_s": workflow["navigation_to_table"]["timeout_s"],
+            "arrival_timeout_s": workflow["navigation_timeout_s"],
             "approach_timeout_s": workflow["approach"]["timeout_s"],
             "retreat_timeout_s": workflow["retreat"]["timeout_s"],
         }

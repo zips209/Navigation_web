@@ -57,7 +57,7 @@ def test_table_approach_requires_confirmed_alignment(tmp_path, first_status, mon
     goal = dict(x=1.7, y=0., yaw=0.)
     adapter.demo_plan = dict(id='p', map_id='m', alignment=alignment, goal=goal)
     result = dict(stage='navigation')
-    navigation = WorkbenchNavigation(None, adapter, dict(table_timeout_s=2, approach_timeout_s=2), 'p',
+    navigation = WorkbenchNavigation(None, adapter, dict(arrival_timeout_s=2, approach_timeout_s=2), 'p',
                                      SimpleNamespace(normal=lambda: True), result)
 
     approached = []
