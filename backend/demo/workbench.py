@@ -483,6 +483,7 @@ class WorkbenchGrasp:
                         "starting", "delivery_endpoint", "standby", "navigation", "table_approach",
                         "carry_retreat", "delivery_navigation")
                     if (cancel_now or preempted) and result["stage"] != "stop_gripper_control":
+                        task.preempted = preempted
                         execution.cancel()
                         break
                     await asyncio.wait((execution,), timeout=.2)

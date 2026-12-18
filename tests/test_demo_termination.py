@@ -62,3 +62,22 @@ def test_operator_termination_finishes_retraction_before_gripper_cleanup(termina
         assert ("start" in events) == (terminate_at == "start")
 
     asyncio.run(run())
+
+
+def test_start_waits_until_previous_worker_job_finishes():
+    async def run():
+        state = dict(connection_id="demo", robot=dict(session_id="b"), generation=1,
+                     model_ready=True, loaded_model_id="model")
+        config = dict(inference_url="http://test", operations_timeout_s=1)
+        task = GraspTask(None, None, config, "", dict(policy_task="抓瓶子"), None)
+        task.status = AsyncMock(side_effect=[dict(state, model_busy=True), dict(state, model_busy=False)])
+        task.wait_for_attempt = AsyncMock(return_value=None)
+
+        async def command(action, **kwargs):
+            assert task.status.await_count == 2
+            return state
+
+        task.command = command
+        await task.grasp_once(("demo", "b", 1), 0)
+
+    asyncio.run(run())

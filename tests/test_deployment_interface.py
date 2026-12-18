@@ -264,7 +264,8 @@ def test_demo_stops_gripper_on_arrival_or_termination(tmp_path, outcome):
                 assert result["stage"] != "complete"
         expected = ["table", "handoff", "connect", "start"] + ["verify"] + ["stop"]
         if outcome == "verify_error":
-            assert events == expected + ["stop_control"]
+            assert events == expected + ["carry", "normal", "stop_control"]
+            assert result["normal_confirmed"] and result["stage"] == "inference"
             assert result["gripper_stopped"] and result["delivery"]["status"] == "skipped"
             return
         expected.extend(["carry", "normal"])
@@ -289,18 +290,28 @@ def test_cancel_during_connect_waits_for_owner_before_stopping(tmp_path):
     async def run():
         started, resume = asyncio.Event(), asyncio.Event()
 
-        async def connect(action, **payload):
-            assert action == "connect"
-            started.set()
-            await resume.wait()
-            return {"connection_id": "demo"}
+        state = dict(connection_id="demo", generation=0, running=False,
+                     robot=dict(session_id="a", phase="ready"))
+
+        async def command(action, **payload):
+            if action == "connect":
+                started.set()
+                await resume.wait()
+            elif action == "stop":
+                state.update(generation=1, robot=dict(session_id="b", phase="holding"))
+            else:
+                assert action == "carry"
+                state["robot"]["carry_lower_done"] = True
+            return state
 
         task = task_for(tmp_path, {"active": True, "phase": "ready"})
         task.config.update(delivery=None, skip_grasp=True, operations_timeout_s=1)
         task.skip_grasp = True
         task.check_standby = AsyncMock()
         task.navigation = SimpleNamespace(handoff=handoff, navigate_to_table=AsyncMock(), approach_table=AsyncMock(), gripper=AsyncMock())
-        task.command = connect
+        task.command = command
+        task.status = AsyncMock(return_value=state)
+        task.navigation.return_to_normal = AsyncMock()
         async with task.client:
             execution = asyncio.create_task(task.execute())
             await started.wait()
@@ -308,6 +319,7 @@ def test_cancel_during_connect_waits_for_owner_before_stopping(tmp_path):
             resume.set()
             with pytest.raises(asyncio.CancelledError):
                 await execution
+        task.navigation.return_to_normal.assert_awaited_once_with("b")
         task.navigation.gripper.stop_control.assert_awaited_once_with("demo", 1)
 
     asyncio.run(run())

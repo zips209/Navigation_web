@@ -52,6 +52,7 @@ class EndDemo(Exception):
 class GraspTask:
     def __init__(self, client, navigation, config, key, result, directory, *,
                  capture_prompt=None, cancel_requested=lambda: False):
+        self.preempted = False
         self.cancel_requested = cancel_requested
         self.client = client
         self.navigation = navigation
@@ -222,8 +223,8 @@ class GraspTask:
             self.result["delivery"] = {**destination, "status": "pending"}
         self.result["stage"] = "standby"
         await self.check_standby()
-        connected = await self.connect_at_table()
         try:
+            connected = await self.connect_at_table()
             self.check_end_demo()
             if self.skip_grasp:
                 self.result["decision"] = "skipped"
@@ -234,24 +235,41 @@ class GraspTask:
                 await self.select_until_canceled()
                 hold_identity = await self.grasp_until_verified(connected)
             self.check_end_demo()
-        except EndDemo:
-            self.result.update(stage="cancel_recovery", decision="skipped")
+        except (Exception, asyncio.CancelledError) as exc:
             if destination:
                 self.result["delivery"]["status"] = "skipped"
-            state = await self.status()
-            owned = identity(state)
-            if owned[0] != self.result["connection_id"]:
-                raise RuntimeError("终止复位时部署连接已变更")
-            if state["robot"].get("phase") != "holding":
-                owned = self.confirm_hold(owned, await self.command("stop"))
-            await self.retract_and_return(owned)
-            raise asyncio.CancelledError
-        except Exception:
-            if destination:
-                self.result["delivery"]["status"] = "skipped"
+            if self.result.get("connection_id"):
+                stage = self.result["stage"]
+                if isinstance(exc, EndDemo):
+                    self.result["decision"] = "skipped"
+                try:
+                    await self.exit_grasp()
+                except Exception as recovery:
+                    reason = "操作员结束演示" if isinstance(exc, EndDemo) else str(exc)
+                    raise RuntimeError(f"{stage}：{reason}；恢复 normal 失败：{recovery}") from recovery
+                self.result["stage"] = stage
+            if isinstance(exc, EndDemo):
+                raise asyncio.CancelledError from exc
             raise
         if destination:
             await self.deliver(destination, hold_identity)
+
+    async def exit_grasp(self):
+        self.result["stage"] = "cancel_recovery"
+        state = await self.status()
+        if state.get("connection_id") != self.result["connection_id"]:
+            raise RuntimeError("复位时部署连接已变更")
+        owned = identity(state)
+        pending = any(op["status"] == "pending" and op["command"] in ("start", "stop")
+                      for op in state.get("recent_commands", ()))
+        if pending or state["running"] or state["robot"].get("phase") != "holding":
+            held = await self.command("stop")
+            owned = identity(held)
+            if owned[0] != self.result["connection_id"] or not owned[1] or held["robot"].get("phase") != "holding":
+                raise RuntimeError("退出抓取时未确认保持会话")
+            self.result["hold_session_id"] = owned[1]
+        if not self.preempted:
+            await self.retract_and_return(owned)
 
     def confirm_hold(self, owned, held):
         hold_identity = identity(held)
@@ -278,25 +296,18 @@ class GraspTask:
                 return hold_identity
 
     async def grasp_once(self, owned, actions_before):
-        self.check_model(await self.status())
-        try:
+        def ready(state):
             self.check_end_demo()
-            running = await self.command("start", model_id=self.model_id, task=self.result["policy_task"])
-            evidence = await self.wait_for_attempt(running, owned, actions_before)
-            self.result["stage"] = "hold"
-            return await self.command("stop"), evidence
-        except EndDemo:
-            raise
-        except BaseException:
-            # Reconcile a potentially delivered START on this exact connection and generation.
-            try:
-                current = await self.status()
-                if identity(current) == owned and (current["running"] or any(
-                        op["command"] == "start" and op["status"] == "pending" for op in current["recent_commands"])):
-                    await self.command("stop")
-            except Exception as exc:
-                self.result["stop_recovery_error"] = str(exc)
-            raise
+            if identity(state) != owned:
+                raise RuntimeError("等待推理期间抓取会话已变更")
+            self.check_model(state)
+            return not state.get("model_busy")
+
+        await after(self.status, ready, self.config["operations_timeout_s"], "推理工作进程空闲")
+        running = await self.command("start", model_id=self.model_id, task=self.result["policy_task"])
+        evidence = await self.wait_for_attempt(running, owned, actions_before)
+        self.result["stage"] = "hold"
+        return await self.command("stop"), evidence
 
     async def retract_and_return(self, owned):
         def prepared(state):
