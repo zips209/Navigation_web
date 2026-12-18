@@ -9,7 +9,7 @@ table_detection:
 
 approach:
   timeout_s: 600
-  target_edge_distance_m: 0.30
+  target_edge_distance_m: 0.225
   forward_speed_mps: 0.27
   step_speed_mps: 0.30
   alignment_tolerance_deg: 15

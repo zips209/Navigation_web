@@ -312,10 +312,10 @@ with tempfile.TemporaryDirectory() as temp,sync_playwright() as p:
         obstacle['status']=1
         page.wait_for_function("() => obstacles.status===1 && $('obstacle-feedback').textContent==='靠桌期间避障已关闭'")
         assert page.locator('#obstacle-state').inner_text() != '避障停车'
-        server.grasp.publish(dict(stage='handoff',task_id=task_id,approach_warning='停稳后距桌沿 41.0 厘米，超出 20～35 厘米范围，继续抓取'))
+        server.grasp.publish(dict(stage='handoff',task_id=task_id,approach_warning='停稳后距桌沿 41.0 厘米，超出 20～25 厘米范围，继续抓取'))
         page.wait_for_function("() => $('obstacle-state').textContent==='避障停车'")
         obstacle['status']=None
-        page.wait_for_function("() => $('table-grasp-feedback').textContent.includes('超出 20～35 厘米范围')")
+        page.wait_for_function("() => $('table-grasp-feedback').textContent.includes('超出 20～25 厘米范围')")
         server.grasp.publish(dict(stage='prompt',task_id=task_id))
         page.wait_for_function("() => $('table-grasp-phase').textContent==='模型正在思考'")
         server.grasp.publish(dict(stage='inference',task_id=task_id,policy_task='左手抓水瓶',wrist='left'))

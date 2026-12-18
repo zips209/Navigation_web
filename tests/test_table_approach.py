@@ -67,9 +67,9 @@ def test_arrival_rechecks_heading_after_forward_stop(angle, accepted):
     controller.update(0., 1., np.deg2rad(15), .1, True)
     assert controller.update(.05, 1., 0., .1, True) == (.27, 0.)
     error = np.deg2rad(angle)
-    assert controller.update(.1, .30, 0., .1, True) == (0., 0.)
+    assert controller.update(.1, .225, 0., .1, True) == (0., 0.)
     for stamp in np.arange(.15, 1.05, .05):
-        assert controller.update(stamp, .30, error, .1, True) == (0., 0.)
+        assert controller.update(stamp, .225, error, .1, True) == (0., 0.)
     assert controller.done == accepted
     if not accepted:
         assert controller.update(1.05, .30, error, .1, True)[1] * angle > 0
@@ -211,7 +211,7 @@ def test_expiry_during_processing_only_sends_zero(monkeypatch, approach_io, stag
 
 
 def test_latency_changes_braking_and_zero_latches_until_stable_landing():
-    early, late = Approach(), Approach()
+    early, late = Approach(target=.30), Approach(target=.30)
     for drive in (early, late):
         assert drive.update(0., .49, .06, True) == .27
     assert early.update(.3, .425, .06, True) == .27
@@ -224,7 +224,7 @@ def test_latency_changes_braking_and_zero_latches_until_stable_landing():
     assert late.done
 
 
-@pytest.mark.parametrize("distance, warning", [(.19, True), (.20, False), (.35, False)])
+@pytest.mark.parametrize("distance, warning", [(.19, True), (.20, False), (.25, False)])
 def test_stop_in_range_or_too_near_finishes_without_advancing(monkeypatch, approach_io, distance, warning):
     io = approach_io
     monkeypatch.setattr("backend.demo.approach.imu_edge_distance", lambda *_: distance)
@@ -251,22 +251,22 @@ def test_restart_after_turn_does_not_brake_on_initial_lean():
     assert drive.update(5.7, .42, 0., .05, True) == (.27, 0.)
     assert drive.update(5.93, .399, 0., .05, True) == (.27, 0.)
     assert drive.update(6.3, .375, 0., .05, True) == (.27, 0.)
-    assert drive.update(6.75, .355, 0., .05, True) == (0., 0.)
+    assert drive.update(6.75, .28, 0., .05, True) == (0., 0.)
 
 
 def test_walking_prediction_stays_active_after_first_landing():
     drive = Approach()
     assert drive.update(0., .6, .05, True) == .27
     assert drive.update(.2, .50, .05, False) == .27
-    assert drive.update(.5, .395, .05, True) == 0.
+    assert drive.update(.5, .32, .05, True) == 0.
 
 
 def test_repeat_corrections_reload_speed_and_finish_on_settled_distance(step_config):
     drive = TableApproach()
     drive.update(0., .50, 0., .03, True)
     drive.update(.05, .50, 0., .03, True)
-    assert drive.update(.35, .39, 0., .03, False) == (0., 0.)
-    for start, speed, settled in [(1.2, .28, .425), (3.05, .29, .351)]:
+    assert drive.update(.35, .315, 0., .03, False) == (0., 0.)
+    for start, speed, settled in [(1.2, .28, .35), (3.05, .29, .276)]:
         step_config(step_speed_mps=speed)
         for n in range(6, 0, -1):
             assert drive.update(start - n*.05, settled, 0., .03, True) == (0., 0.)
@@ -275,10 +275,10 @@ def test_repeat_corrections_reload_speed_and_finish_on_settled_distance(step_con
         assert drive.phase == "向前补走"
         step_config(step_speed_mps=.25)
         assert drive.update(start + .9, settled - .04, 0., .03, True) == (speed, 0.)
-        assert drive.update(start + 1., .32, 0., .03, False) == (0., 0.)
+        assert drive.update(start + 1., .245, 0., .03, False) == (0., 0.)
     for t in np.arange(4.1, 4.9, .05):
-        assert drive.update(t, .31, 0., .03, True) == (0., 0.)
-    assert drive.update(4.95, .31, 0., .03, True) == (0., 0.)
+        assert drive.update(t, .235, 0., .03, True) == (0., 0.)
+    assert drive.update(4.95, .235, 0., .03, True) == (0., 0.)
     assert drive.done
 
 
@@ -287,16 +287,16 @@ def test_approach_does_not_hand_off_while_still_far(monkeypatch, approach_io):
 
     def distance(*args):
         if io.now < 1200:
-            return .30
+            return .225
         if io.now < 5000:
-            return .375
-        return .31
+            return .30
+        return .235
 
     monkeypatch.setattr("backend.demo.approach.imu_edge_distance", distance)
     io.run((stamp, stamp + 30) for stamp in range(1000, 8000, 50))
     speeds = [c.args[0].linear.x for c in io.velocity.publish.call_args_list]
     assert sum(v == .30 and prev == 0. for prev, v in zip(speeds, speeds[1:])) >= 2
-    assert io.result["edge_distance"] == .31
+    assert io.result["edge_distance"] == .235
     assert "approach_warning" not in io.result
 
 
@@ -334,8 +334,8 @@ def test_delayed_elf3_closed_loop(start, delay_ms, angle):
     assert drive.done and speed == turn == 0.
     if angle:
         assert abs(errors[-1]) <= drive.tolerance
-    assert min(samples) >= .25
-    assert samples[-1] == pytest.approx(.30, abs=.05)
+    assert min(samples) >= .175
+    assert .20 <= samples[-1] <= .25
 
 
 def test_retreat_uses_current_odometry_to_clear_table_edge():

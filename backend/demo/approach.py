@@ -12,6 +12,8 @@ from backend.robot.perception.geometry import rotation, yaw
 from .step_feedback import StepFeedback
 
 
+EDGE_TOLERANCE = .025
+
 # Navigation gateway divides positive x by 1.2. ELF3 at 0.225 continues
 # about 9.6 cm after zero in the flat-floor simulation (head lidar origin).
 GATEWAY_COMMAND = "/cmd_vel_safe"
@@ -45,7 +47,7 @@ class Approach:
         now = stamp + age
         if self.started is None:
             self.started = now
-            if distance <= self.target + .05:
+            if distance <= self.target + EDGE_TOLERANCE:
                 self.stopped = now
         if self.stopped is None:
             self.walking = self.walking or not grounded
@@ -94,7 +96,7 @@ class TableApproach:
                 self.phase = "正在停稳准备重新对准"
             else:
                 speed = self.drive.update(stamp, distance, age, grounded)
-                if self.drive.done and abs(error) <= self.tolerance and distance > self.target + .05:
+                if self.drive.done and abs(error) <= self.tolerance and distance > self.target + EDGE_TOLERANCE:
                     self.drive = Approach(correction=True, target=self.target)
                     speed = self.drive.update(stamp, distance, age, grounded)
                 self.phase = "正在确认停稳"
@@ -253,7 +255,7 @@ async def approach_table(node, plan, check_control, result, timeout):
                 continue
             velocity.publish(command)
             if controller.done:
-                near, far = controller.target - .10, controller.target + .05
+                near, far = controller.target - EDGE_TOLERANCE, controller.target + EDGE_TOLERANCE
                 if not near <= distance <= far:
                     result["approach_warning"] = (
                         f"停稳后距桌沿 {distance * 100:.1f} 厘米，超出 {near * 100:.0f}～{far * 100:.0f} 厘米范围，继续抓取")

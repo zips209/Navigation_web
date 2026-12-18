@@ -36,7 +36,7 @@ def test_approach_tries_robot_side_then_faces_table_from_reachable_side(bearing)
     forward = np.array([math.cos(goal['yaw']), math.sin(goal['yaw'])])
     point = np.array([goal['x'], goal['y']])
     assert point - candidates[1] == pytest.approx(forward * math.dist(candidates[1], point))
-    assert imu_edge_distance(table['outline'], point) == pytest.approx(.3)
+    assert imu_edge_distance(table['outline'], point) == pytest.approx(.225)
     assert goal['yaw'] == pytest.approx(math.atan2(-1 - goal['y'], 2 - goal['x']))
 
 
@@ -309,8 +309,8 @@ def test_extra_scans_only_after_insufficient_geometry(tmp_path, monkeypatch, reg
     monkeypatch.setattr(demo_table, 'match_table', recognize)
     p = adapter.command('demo_plan', {})['demo_plan']
     assert waits == [3., 7.]
-    assert p['imu_edge_distance'] == pytest.approx(.3)
-    assert p['goal']['x'] == pytest.approx(.6-.3)
+    assert p['imu_edge_distance'] == pytest.approx(.225)
+    assert p['goal']['x'] == pytest.approx(.6-.225)
     adapter.ws_connected = True
     assert adapter.snapshot()['table_clearance'] == pytest.approx(.6)
 
