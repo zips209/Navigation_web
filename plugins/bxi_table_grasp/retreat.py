@@ -1,4 +1,4 @@
-"""Walk straight backwards with rear clearance checks and footfall feedback."""
+"""Walk straight backwards with rear clearance checks until the navigation front zone clears."""
 
 import asyncio
 from contextlib import asynccontextmanager, suppress
@@ -184,12 +184,25 @@ class OdometrySampleError(RuntimeError):
     pass
 
 
-async def reverse_steps(node, check_control, steps, report, report_retry=None):
+def table_outside_zone(table, zone, position, heading):
+    # Separating-axis test for the two convex outlines in base_link.
+    table = (table - position) @ rotation(heading)
+    for polygon in (table, zone):
+        edges = np.roll(polygon, -1, axis=0) - polygon
+        axes = np.stack((-edges[:, 1], edges[:, 0]))
+        a, b = table @ axes, zone @ axes
+        if np.any(a.max(axis=0) < b.min(axis=0)) or np.any(b.max(axis=0) < a.min(axis=0)):
+            return True
+    return False
+
+
+async def reverse_until_clear(node, check_control, table_outline, obstacles, timeout, report):
     from geometry_msgs.msg import PolygonStamped, Twist
     from nav2_msgs.srv import GetCostmap
     from rclpy.time import Time
     from tf2_ros import Buffer, TransformException, TransformListener
-    from .step_feedback import StepFeedback
+    table = convex_outline(table_outline)
+    zone = np.asarray(obstacles.zone)
 
     footprint_msg = None
 
@@ -202,7 +215,6 @@ async def reverse_steps(node, check_control, steps, report, report_retry=None):
     sub = node.create_subscription(PolygonStamped, "/local_costmap/published_footprint", footprint_callback, 1)
     costmap = node.create_client(GetCostmap, "/local_costmap/get_costmap")
     publisher = node.create_publisher(Twist, REVERSE_COMMAND, 10)
-    feedback = None
     sent = False
 
     async def read_costmap():
@@ -244,16 +256,13 @@ async def reverse_steps(node, check_control, steps, report, report_retry=None):
         check_control()
         try:
             position, heading = get_pose()
-        except OdometrySampleError as exc:
+        except OdometrySampleError:
             publisher.publish(Twist())
             sent = True
             deadline = time.monotonic() + .8
-            if report_retry:
-                report_retry(str(exc))
         else:
             return position, heading, grid
 
-        # The original footfall counter keeps running during the stop.
         while time.monotonic() < deadline:
             previous = last_stamp
             await asyncio.sleep(.02)
@@ -271,20 +280,13 @@ async def reverse_steps(node, check_control, steps, report, report_retry=None):
                 return position, heading, grid
         raise TimeoutError("后退已停车，等待有效的新里程计和局部地图超时")
 
-    def step_status():
-        status = feedback.status()
-        if status is None:
-            raise RuntimeError("关节或 IMU 反馈中断，无法确认后退落脚")
-        return status
-
     try:
-        feedback = StepFeedback(node)
         until = time.monotonic() + 3.
         while True:
             check_control()
             footprint = footprint_msg
             try:
-                if (footprint and feedback.ready() and costmap.service_is_ready()
+                if (footprint and costmap.service_is_ready()
                         and publisher.get_subscription_count()):
                     pose_at_footprint = listener_buffer.lookup_transform(
                         "base_link", footprint.header.frame_id, Time.from_msg(footprint.header.stamp))
@@ -292,7 +294,7 @@ async def reverse_steps(node, check_control, steps, report, report_retry=None):
             except TransformException:
                 pass
             if time.monotonic() >= until:
-                raise RuntimeError("后退所需的机身轮廓、局部地图或关节反馈未就绪")
+                raise RuntimeError("后退所需的机身轮廓、局部地图或速度通道未就绪")
             await asyncio.sleep(.05)
         points = np.array([(p.x, p.y) for p in footprint.polygon.points])
         offset = pose_at_footprint.transform
@@ -303,10 +305,7 @@ async def reverse_steps(node, check_control, steps, report, report_retry=None):
         start, heading, grid = await checked_pose(grid)
         forward = rotation(heading)[:, 0]
         corridor = RetreatCorridor(points, grid, start, heading)
-        feedback.start()
-        until = time.monotonic() + 5.
-        braking = False
-        landed_at = None
+        until = time.monotonic() + timeout
         reverse = Twist()
         # The installed gait policy lifts its feet at this command on the
         # flat-ground simulation. The former 0.12 m/s command stayed in stance.
@@ -317,35 +316,29 @@ async def reverse_steps(node, check_control, steps, report, report_retry=None):
             if time.monotonic() >= until:
                 break
             traveled = max(0., float((start - current) @ forward))
-            landed, backward_swing = step_status()
-            report(landed, traveled)
-            if landed >= steps:
-                if landed_at is None:
-                    landed_at = time.monotonic()
-                elif time.monotonic() - landed_at >= .35:
-                    return traveled
-                braking = True
-            if landed == steps - 1 and backward_swing:
-                braking = True
+            report(traveled)
             if cos(angle - heading) <= 0.:
                 raise RuntimeError("机器人朝向已改变，无法确认直线后退")
-            if not braking:
+            scan = obstacles.snapshot()["scan"]
+            if scan is not None and not scan["hits"] and table_outside_zone(table, zone, current, angle):
+                return traveled
+            if scan is None:
+                publisher.publish(Twist())
+            else:
                 blocked = corridor.blocker(grid, current, angle, lookahead)
                 if blocked:
                     raise RuntimeError(blocked)
-            publisher.publish(Twist() if braking else reverse)
+                publisher.publish(reverse)
             sent = True
             await asyncio.sleep(.06)
             grid = await read_costmap()
-        raise TimeoutError(f"后退落脚确认超时，已确认 {step_status()[0]}/{steps} 步")
+        raise TimeoutError("后退超时，未确认前方避障区已清空")
     finally:
         try:
             if sent:
                 publisher.publish(Twist())
                 await asyncio.sleep(.1)
         finally:
-            if feedback is not None:
-                feedback.close()
             listener.unregister()
             node.destroy_subscription(sub)
             node.destroy_client(costmap)

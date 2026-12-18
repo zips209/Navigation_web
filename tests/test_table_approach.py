@@ -331,3 +331,14 @@ def test_delayed_elf3_closed_loop(start, delay_ms, angle):
         assert abs(errors[-1]) <= drive.tolerance
     assert min(samples) >= .25
     assert samples[-1] == pytest.approx(.30, abs=.05)
+
+
+def test_retreat_uses_current_odometry_to_clear_table_edge():
+    from plugins.bxi_table_grasp.retreat import rotation, table_outside_zone
+
+    zone = np.array([[.2, -.3], [.75, 0], [.2, .3]])
+    heading = np.pi / 3
+    forward = rotation(heading)[:, 0]
+    table = np.array([[.3, -1], [1., -1], [1., 1], [.3, 1]]) @ rotation(heading).T
+    assert not table_outside_zone(table, zone, -.4 * forward, heading)
+    assert table_outside_zone(table, zone, -.46 * forward, heading)

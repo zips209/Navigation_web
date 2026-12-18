@@ -262,7 +262,7 @@ async def approach_table(node, plan, check_control, result, timeout):
                 if not NEAR_LIMIT <= distance <= FAR_LIMIT:
                     result["approach_warning"] = (
                         f"停稳后距桌沿 {distance * 100:.1f} 厘米，超出 {NEAR_LIMIT * 100:.0f}～{FAR_LIMIT * 100:.0f} 厘米范围，继续抓取")
-                return
+                return scene.outline
         raise TimeoutError("等待靠桌点云、落脚反馈或到达超时")
     finally:
         try:

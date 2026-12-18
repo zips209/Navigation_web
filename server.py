@@ -177,7 +177,7 @@ def main():
     adapter.start()
     server=Server((args.host,args.port),adapter)
     from obstacles import ObstacleMonitor
-    server.obstacles=ObstacleMonitor.subscribe(adapter.ownership.node)
+    server.obstacles=adapter.obstacles=ObstacleMonitor.subscribe(adapter.ownership.node)
     try:server.serve_forever()
     finally:
         adapter.stop.set()

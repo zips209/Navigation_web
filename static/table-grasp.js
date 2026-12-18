@@ -51,8 +51,8 @@ const demoTask = (() => {
     if (task.stage === 'scanning') {
       return [phase, state.demo_head_phase || (state.demo_extending ? '正在补扫' : '正在采集点云并规划桌前目标')];
     }
-    if (task.stage === 'carry_retreat' && Number.isInteger(task.retreated_steps)) {
-      return [phase, '已后退 '+task.retreated_steps+' 步'];
+    if (task.stage === 'carry_retreat' && Number.isFinite(task.retreated_m)) {
+      return [phase, '已后退 '+Math.round(task.retreated_m*100)+' 厘米'];
     }
     if (task.stage === 'navigation') return [phase, '距桌沿约 1 米处对齐朝向 · ' + (movements[task.nav] || '导航中')];
     if (task.stage === 'table_approach') {

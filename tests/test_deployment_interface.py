@@ -224,10 +224,10 @@ def test_demo_stops_gripper_on_arrival_or_termination(tmp_path, outcome):
 
         @asynccontextmanager
         async def retreat_action(self, map_id):
-            async def retreat(steps, report):
+            async def retreat(report):
                 assert events[-1] == "normal"
-                events.append(f"retreat {steps}")
-                report(steps, .3)
+                events.append("retreat")
+                report(.3)
                 return .3
             yield retreat
 
@@ -266,7 +266,7 @@ def test_demo_stops_gripper_on_arrival_or_termination(tmp_path, outcome):
             return
         expected.extend(["carry", "normal"])
         if outcome != "handoff":
-            expected.extend(["retreat 2", "delivery", "retry"])
+            expected.extend(["retreat", "delivery", "retry"])
         assert events == expected + ["stop_control"]
         if outcome == "timeout":
             assert result["gripper_stop_error"] == "停止未确认" and "gripper_stopped" not in result

@@ -268,8 +268,8 @@ class GraspTask:
                 self.result["stage"] = robot["reason"]
             return robot.get("carry_lower_done") is True
 
-        def report_steps(count, traveled):
-            delivery.update(retreated_steps=count, retreated_m=traveled)
+        def report_distance(traveled):
+            delivery["retreated_m"] = traveled
 
         def record_retry():
             delivery["retried"] = True
@@ -281,12 +281,11 @@ class GraspTask:
             self.result["stage"] = "return_to_normal"
             await self.navigation.return_to_normal(owned[1])
             self.robot_status = {}
-            if preparation := self.config.get("carry_preparation"):
-                steps = preparation["retreat_steps"]
-                delivery.update(retreat_steps=steps, retreated_steps=0)
+            if self.config.get("carry_preparation"):
+                delivery["retreated_m"] = 0.
                 self.result["stage"] = "carry_retreat"
                 async with self.navigation.retreat_action(destination["map_id"]) as retreat:
-                    delivery["retreated_m"] = await retreat(steps, report_steps)
+                    delivery["retreated_m"] = await retreat(report_distance)
             self.result["stage"] = "delivery_navigation"
             delivery["status"] = "navigating"
             await self.navigation.run_delivery(destination, on_retry=record_retry)

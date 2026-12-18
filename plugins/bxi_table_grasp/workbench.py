@@ -19,7 +19,7 @@ from .capture import prompt_images
 from .gripper import GripperClient
 from .navigation import BxiNavigation
 from .approach import GATEWAY_COMMAND, approach_table
-from .retreat import REVERSE_COMMAND, motion_monitor, reverse_steps
+from .retreat import REVERSE_COMMAND, motion_monitor, reverse_until_clear
 from .task import GraspTask, inference_api, model_status
 
 
@@ -80,7 +80,8 @@ class WorkbenchNavigation(BxiNavigation):
 
         check_control()
         node = adapter.ownership.node
-        await approach_table(node, plan, check_control, self.result, self.config["arrival_timeout_s"])
+        self.table_outline = await approach_table(
+            node, plan, check_control, self.result, self.config["arrival_timeout_s"])
         check_control()
         if self.result.get("approach_warning"):
             adapter.note(self.result["approach_warning"], "warning")
@@ -179,11 +180,12 @@ class WorkbenchNavigation(BxiNavigation):
                         or adapter.runtime.get("localized") is not True):
                     raise RuntimeError("后退被急停、其他导航、手柄接管或定位中断")
 
-        async def move(steps, report):
+        async def move(report):
             check_control()
             node = adapter.ownership.node
             async with motion_monitor(node, check_control) as check_monitor:
-                return await reverse_steps(node, check_monitor, steps, report)
+                return await reverse_until_clear(node, check_monitor, self.table_outline, adapter.obstacles,
+                                                 self.config["arrival_timeout_s"], report)
 
         yield move
 
@@ -334,10 +336,6 @@ class WorkbenchGrasp:
             if model["message"]:
                 raise ValueError(model["message"])
             model_id = model["model_id"]
-        if preparation := config.get("carry_preparation"):
-            steps = preparation.get("retreat_steps")
-            if type(steps) is not int or steps <= 0:
-                raise ValueError("搬运准备需要配置实际后退步数")
         target = body.get("target", config.get("target") or "桌面物体")
         if not isinstance(target, str) or not target.strip():
             raise ValueError("目标物品描述不能为空")
@@ -435,9 +433,6 @@ class WorkbenchGrasp:
         payload["delivery_retried"] = delivery.get("retried", False)
         if "retreated_m" in delivery:
             payload["retreated_m"] = delivery["retreated_m"]
-        if "retreat_steps" in delivery:
-            payload["retreat_steps"] = delivery["retreat_steps"]
-            payload["retreated_steps"] = delivery["retreated_steps"]
         with self.lock:
             payload["robot"] = dict(robot) if robot is not None else self.progress.get("robot", {})
             self.progress = payload
