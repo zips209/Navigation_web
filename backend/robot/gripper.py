@@ -3,7 +3,8 @@ import asyncio
 import json
 import time
 
-from .navigation import NORMAL
+from backend.config import load_workflow
+from .modes import NORMAL
 
 
 class GripperClient:
@@ -104,11 +105,14 @@ class GripperClient:
 
 class ClosureFeedback:
     def __init__(self, duration):
+        config = load_workflow()["grasp"]
+        self.closed_target = config["closed_target_fraction"]
+        self.blocked_gap = config["blocked_gap_fraction"]
         self.duration = duration
         self.target = self.last_command = self.last_feedback = self.since = self.evidence = None
 
     def command(self, now, target):
-        if target is None or target > .02 or self.last_command is None or now - self.last_command > .3:
+        if target is None or target > self.closed_target or self.last_command is None or now - self.last_command > .3:
             self.since = None
         self.target, self.last_command = target, now
 
@@ -116,8 +120,8 @@ class ClosureFeedback:
         if self.last_feedback is None or now - self.last_feedback > .3:
             self.since = None
         self.last_feedback = now
-        if (self.target is None or self.target > .02 or now - self.last_command > .3
-                or opening - self.target <= .03):
+        if (self.target is None or self.target > self.closed_target or now - self.last_command > .3
+                or opening - self.target <= self.blocked_gap):
             self.since = None
         elif self.since is None:
             self.since = now

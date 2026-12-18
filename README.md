@@ -19,6 +19,20 @@
 
 定位成功后页面会结束等待提示并清除提交时的初始位姿标记。重定位和地图切换会清除旧轨迹及旧实时数据；点云按采集时间查询坐标变换。实时连接发送网关支持的 `ping` 保持连接，不发送速度或动作指令。发起导航及恢复执行前会重新读取官方定位状态；建图时不显示上一张地图为已加载，多点路线需在保存、加载地图并定位有效后执行。
 
+## 业务入口和现场调参
+
+从仓库根目录执行 `./start.sh`。前后端分别在 `frontend/` 和 `backend/` 下，保留原网页地址、HTTP API 和命令行客户端。
+
+| 业务 | 后端主流程 | 前端目录 |
+|---|---|---|
+| Demo | `backend/demo/workflow.py` 编排到桌前、微调、部署抓取、复位、后撤和终点导航；`workbench.py` 管理任务启动、取消、扫描与进度 | `frontend/demo/` |
+| 地图库 | `backend/maps/workflow.py` 负责目录、导入和点云预览 | `frontend/maps/` |
+| 实时导航 | `backend/navigation/workflow.py` 组织操作，`state.py` 维护机器人状态 | `frontend/navigation/` |
+
+共用机器人接口在 `backend/robot/`。Demo 和实时导航通过同一个导航提交接口下发目标。
+
+根目录 [workflow.yaml](workflow.yaml) 集中配置识桌、桌前导航、靠桌、抓取、后撤和终点导航。桌前导航超时 300 秒，终点导航超时 600 秒，靠桌补走速度为 0.30 m/s。任务超时在启动 Demo 时读取，补走速度在每次开始补走时读取。源码调试直接修改根目录文件，systemd 服务读取已发布版本中的同名文件，源码修改需按下节发布。后撤完成依据前方停车区和桌沿位置判定。
+
 ## 开发与发布
 
 唯一源码仓库为 `/opt/bxi/navigation_web`，`~/code/bxi_navigation_web` 是它的软链接。用普通用户开发和提交。systemd 以 root 运行 `/opt/bxi/bin/navigation_web/start.sh`。运行目录由发布脚本生成，不在其中编辑代码或执行 Git 操作。重启服务只会重载已发布的版本。
@@ -40,7 +54,7 @@ git log -1 --oneline
 
 ## 运行环境
 
-本机使用 ROS 2 Humble、官方 RC 网关和 SLAM 导航包。开发和运行分别使用带系统包的 Python 3.10 虚拟环境。运行依赖见 `requirements.txt`，Playwright 仅用于开发验证。ROS 使用 Domain 22、Cyclone DDS 和回环接口。
+本机使用 ROS 2 Humble、官方 RC 网关和 SLAM 导航包。开发和运行分别使用带系统包的 Python 3.10 虚拟环境。依赖统一在 `pyproject.toml` 中维护。运行环境执行 `.venv/bin/python -m pip install .`，开发环境执行 `.venv/bin/python -m pip install ".[dev]"`。ROS 使用 Domain 22、Cyclone DDS 和回环接口。
 
 依赖或服务文件变更时，单独更新运行环境或安装已核对的服务文件。可用以下命令查看实际生效的路径和日志。
 
@@ -49,7 +63,7 @@ systemctl show bxi-navigation-web.service -p WorkingDirectory -p ExecStart
 sudo journalctl -u bxi-navigation-web.service -n 50
 ```
 
-网页和命令行工具 [client](client/README.md) 共用 `bxi_client.py`，各自保留原有 WebSocket 身份。抓取配置由现场单独提供，路径为 `/opt/bxi/config/grasp_web.json`，由 root 管理。抓取插件的 Python 依赖由环境提供，`constraints.txt` 记录了现场版本。
+网页和命令行工具 [client](client/README.md) 共用 `backend/robot/client.py`，各自保留原有 WebSocket 身份。抓取配置由现场单独提供，路径为 `/opt/bxi/config/grasp_web.json`，由 root 管理。主流程调参以根目录的 workflow.yaml 为准。
 
 服务读取 `/var/lib/bxi/binding.json` 签名访问 `127.0.0.1:8082` 和 `127.0.0.1:8081`；密钥不发给浏览器。官方地图从 `/var/lib/bxi/maps` 只读加载。上述文件只允许 root 访问，因此服务以 root 运行。默认监听局域网 8090，不内置账号登录；写请求使用同源会话令牌。
 
@@ -62,17 +76,17 @@ sudo journalctl -u bxi-navigation-web.service -n 50
 
 - Demo 仅向 Nav2 下发距桌沿约 1 米的对齐点。到达并落脚后，将导航前规划的桌面轮廓与桌心固定到 `odom` 坐标系。地图上的 0.30 米目标表示 IMU 原点到最近桌沿的预期水平距离。
 - 靠桌控制优先使用 200 毫秒内能匹配同一时刻里程计的最新点云。有效数据过期时发零速停车，等待数据恢复。恢复后按当前距离和朝向继续靠桌。等待期间仍可取消任务，原有任务超时继续生效。
-- `plugins/bxi_table_grasp/approach.yaml` 中的 `alignment_tolerance_deg` 控制起步和停靠验收的桌心朝向容差，默认 ±15°。途中偏差超过 `heading_tolerance_deg`（默认 15°）时，先停稳再对准。一旦触发转向，仍以 ±3° 为修正目标，避免机身回摆后反复触发转向。若配置的桌心容差更小，修正目标随之收紧。
+- `workflow.yaml` 中的 `alignment_tolerance_deg` 控制起步和停靠验收的桌心朝向容差，默认 ±15°。途中偏差超过 `heading_tolerance_deg`（默认 15°）时，先停稳再对准。一旦触发转向，仍以 ±3° 为修正目标，避免机身回摆后反复触发转向。若配置的桌心容差更小，修正目标随之收紧。
 - 转向时前进指令为零，角速度指令幅值为 0.4 至 0.8 rad/s。每次根据实时角度和预计转向时长发零速，单次指令持续时间按最多 1 秒计算。归零后至少等待 0.8 秒，确认双脚落地和角度稳定后复测。同向重试时计入上一次测得的机身回摆。
 - 从 Nav2 确认到达桌前对齐点到靠桌结束，机器人保持 normal 步态。对准、直线接近和补走直接向速度网关 `/cmd_vel_safe` 发送指令，取消三维通道检查和靠桌专用避障。此段不会因前方出现人或物自动停车。停车区面板仅展示导航激光点，并标明靠桌期间避障已关闭。急停、手柄接管、定位变化和取消仍会中断靠桌。前往对齐点、后退及搬运导航的避障保持不变。
 - 目标距桌沿 30 厘米。直线接近指令为 0.27 m/s，网关归一化后为 0.225。每次起步（包括转向后重新起步）按指令速度和持续时间估算发零速后的位移。起步时提前量从零逐渐增至 9.6 厘米，补走时还考虑最多 2 厘米的机身回摆。检测到抬脚后沿用连续行走的 9.6 厘米提前量。全程根据近期接近速度、帧龄和采样周期补偿延迟。这些参数来自 ELF3 平地仿真，仍需实机校准。
-- 每次停稳并确认朝向合格后，距桌沿仍大于 35 厘米就继续向前补走，直到进入范围或任务超时。距离小于 20 厘米时仍提示超限并继续抓取。现场修改 `/opt/bxi/config/approach_step.yaml` 中的 `step_speed_mps: 0.28`（单位 m/s），每次开始补走时读取，无需重启，已开始的这一步保持原速度。现场文件不存在时使用 `plugins/bxi_table_grasp/approach.yaml` 中的默认值。
+- 每次停稳并确认朝向合格后，距桌沿仍大于 35 厘米就继续向前补走，直到进入范围或任务超时。距离小于 20 厘米时仍提示超限并继续抓取。修改根目录 `workflow.yaml` 的 `approach.step_speed_mps`（当前 0.30）（单位 m/s），每次开始补走时读取，无需重启，已开始的这一步保持原速度。
 
 - ELF3 的 `grasp_web.json` 只配置一个推理入口 `inference_url`，现场为 `http://192.168.2.124:18088`。数据平台通过 4090 本机的 `127.0.0.1:8088` 手动加载和释放模型。两个端口由同一个进程监听，共享常驻模型。ELF3 不查历史、不切换或装卸模型，也不主动预热千问。
 - 点击「演示初始化」时，ELF3 并行启动地图加载与定位、推理服务器连接。连接复用 HTTP 客户端，每 2 秒读取 `GET /api/v1/status`，Demo 面板显示连接和模型状态。以 `model_ready` 和 `loaded_model_id` 确认常驻模型，必要时从 `GET /api/v1/models` 补全显示名。初始化与前往桌前期间只查询状态和接口信息，不推流。开始演示时重新核对，途中模型变化需重新开始。18088 提供 `grasp-prompt`、`grasp-wrist` 和搬运用的 `carry`。
 - 到达桌前才建立运动控制会话。每次连接重新解析 `robot_ip`（例如 `elf3-49.local`，也可直接填 IPv4），用同一地址检查机器人状态并请求连接。连接就绪后，从头部、左腕、右腕各取一张新图交给 `POST /api/v1/grasp-prompt`。左腕话题默认是 `/hardware/left_wrist_camera/color/image_raw`，可用 `camera_topics.left` 指定。
 - 4090 从该模型的 `task_options` 取候选，只有默认提示词时使用 `task`。千问只返回编号，后端按编号取原文。同一任务的所有 `start` 复用此提示词，下一任务重新选择。任务目录的 `result.json` 保存 `policy_task` 和 `prompt`，其中 `capture_ms` 是取帧和编码耗时，`total_ms` 是取帧到获得选择的总耗时，`qwen_ms` 包含 `load_ms`。
-- VLA 首个动作被接受后，监听选中夹爪的 CAN 闭合命令和电机位置反馈。目标开度在全行程 2% 以内、实测比目标大于 3% 且持续满 1 秒时，停止推理并确认保持会话。开度按现场端点标定换算。可在 `/opt/bxi/config/grasp_web.json` 顶层设置 `gripper_blocked_s` 调整持续秒数。单轮超时后沿用提示词重试。
+- VLA 首个动作被接受后，监听选中夹爪的 CAN 闭合命令和电机位置反馈。目标开度在全行程 2% 以内、实测比目标大于 3% 且持续满 1 秒时，停止推理并确认保持会话。开度按现场端点标定换算。可在根目录 `workflow.yaml` 设置 `grasp.gripper_blocked_s` 调整持续秒数。单轮超时后沿用提示词重试。
 - 搬运后撤期间持续读取里程计，按当前位姿将桌面轮廓与普通导航的 FrontStop 多边形比对。桌面退出多边形且实时激光确认区内无障碍点后，停止后退并进入普通导航。界面按里程计显示已后退的距离。
 - 验收成功后，收臂、切回正常步态、后退和导航重试期间持续保持夹持。确认到达终点或任务结束（包括取消和异常）时，向 `/bxi/gripper/stop_control` 发送本轮连接编号。控制器停止周期指令、退出夹爪电机模式，通过 `/bxi/gripper/status` 回复 `stopped`。此过程不发送打开指令，回执仅确认控制器已停发。
 - `start.sh` 向 ROS 包索引加入主控和 SLAM 的安装前缀。运动学读取 `bxi_example_py_elf3` 的 `data/urdf/elf3.urdf` 与 `data/mujoco_simulation/elf3.xml`。导航监控程序和配置从 `nav` 包定位。更新主控后要确认 URDF 已随包安装。
@@ -112,7 +126,7 @@ PYTHONNOUSERSITE=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -B -m pytes
 .venv/bin/python tests/browser_check.py
 ```
 
-前两项使用隔离的模拟机器人，覆盖 PCD 解析、地图切换、单/多点指令、路线朝向、暂停继续以及页面操作流程。第三项只读验证已部署服务的真实地图预览及桌面/手机布局。浏览器验证需安装 `requirements-dev.txt` 和 `playwright install chromium`。
+前两项使用隔离的模拟机器人，覆盖 PCD 解析、地图切换、单/多点指令、路线朝向、暂停继续以及页面操作流程。第三项只读验证已部署服务的真实地图预览及桌面/手机布局。浏览器验证需安装开发依赖并执行 `.venv/bin/playwright install chromium`。
 
 `tests/real_routes_check.py` 已在本机验证真实官方路线的创建、读取、更新和删除，只创建并清理自己的临时路线，未改变默认路线。迁移前的验证记录保存在 `~/archives/engineering_20261215/layout/before/bxi_navigation_web/validation/`。
 

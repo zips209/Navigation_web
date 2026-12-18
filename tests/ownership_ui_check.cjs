@@ -1,6 +1,6 @@
 // Exercise the real control-rendering functions without a robot or HTTP server.
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
-const source=fs.readFileSync(__dirname+'/../static/app.js','utf8');
+const source=fs.readFileSync(__dirname+'/../frontend/navigation/app.js','utf8');
 const controls=new Map();
 function element(id){if(!controls.has(id))controls.set(id,{value:'m',classList:{toggle(){}}});return controls.get(id);}
 const context={connected:true,busy:false,libraryView:null,selection:null,selectionKind:null,picking:null,waypoints:[],

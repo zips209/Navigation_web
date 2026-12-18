@@ -4,8 +4,10 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
+import yaml
+from backend import config as workflow_config
 
-from plugins.bxi_table_grasp.approach import Approach, TableApproach, TableScene, approach_table
+from backend.demo.approach import Approach, TableApproach, TableScene, approach_table
 from tools.motion_probe import Elf3Simulation, PREFIX
 
 
@@ -14,16 +16,19 @@ GEOMETRY = np.array([[1., -.4], [1.8, -.4], [1.8, .4], [1., .4], [1.4, 0.]])
 
 @pytest.fixture(autouse=True)
 def step_config(tmp_path, monkeypatch):
-    path = tmp_path / "approach_step.yaml"
-    monkeypatch.setattr("plugins.bxi_table_grasp.approach.STEP_CONFIG", path)
-    return path
+    path = tmp_path / "workflow.yaml"
+    settings = workflow_config.load_workflow()
+    def configure(**changes):
+        settings["approach"].update(changes)
+        path.write_text(yaml.safe_dump(settings))
+    configure()
+    monkeypatch.setattr(workflow_config, "WORKFLOW", path)
+    return configure
 
 
 @pytest.mark.parametrize("sign", [-1, 1])
-def test_turn_settle_and_realign(tmp_path, monkeypatch, sign):
-    config = tmp_path / "approach.yaml"
-    config.write_text("heading_tolerance_deg: 10\nalignment_tolerance_deg: 2\n")
-    monkeypatch.setattr("plugins.bxi_table_grasp.approach.CONFIG", config)
+def test_turn_settle_and_realign(step_config, sign):
+    step_config(heading_tolerance_deg=10, alignment_tolerance_deg=2)
     table = TableScene(GEOMETRY)
     controller = TableApproach()
 
@@ -75,7 +80,7 @@ def approach_io(monkeypatch):
     from geometry_msgs.msg import TransformStamped
     from rclpy.time import Time
     from sensor_msgs.msg import PointCloud2
-    from plugins.bxi_table_grasp import approach
+    from backend.demo import approach
 
     node = Mock()
     callbacks = {}
@@ -199,7 +204,7 @@ def test_expiry_during_processing_only_sends_zero(monkeypatch, approach_io, stag
         assert "已停车" in io.result["approach_phase"]
         raise asyncio.CancelledError
 
-    monkeypatch.setattr("plugins.bxi_table_grasp.approach.imu_edge_distance", distance)
+    monkeypatch.setattr("backend.demo.approach.imu_edge_distance", distance)
     with pytest.raises(asyncio.CancelledError):
         io.run(frames(), check)
     assert all(c.args[0].linear.x == c.args[0].angular.z == 0. for c in io.velocity.publish.call_args_list)
@@ -222,7 +227,7 @@ def test_latency_changes_braking_and_zero_latches_until_stable_landing():
 @pytest.mark.parametrize("distance, warning", [(.19, True), (.20, False), (.35, False)])
 def test_stop_in_range_or_too_near_finishes_without_advancing(monkeypatch, approach_io, distance, warning):
     io = approach_io
-    monkeypatch.setattr("plugins.bxi_table_grasp.approach.imu_edge_distance", lambda *_: distance)
+    monkeypatch.setattr("backend.demo.approach.imu_edge_distance", lambda *_: distance)
     io.run((stamp, stamp + 30) for stamp in range(1000, 3000, 50))
     assert not any(c.args[0].linear.x for c in io.velocity.publish.call_args_list)
     assert io.result["edge_distance"] == distance
@@ -262,13 +267,13 @@ def test_repeat_corrections_reload_speed_and_finish_on_settled_distance(step_con
     drive.update(.05, .50, 0., .03, True)
     assert drive.update(.35, .39, 0., .03, False) == (0., 0.)
     for start, speed, settled in [(1.2, .28, .425), (3.05, .29, .351)]:
-        step_config.write_text(f"step_speed_mps: {speed}\n")
+        step_config(step_speed_mps=speed)
         for n in range(6, 0, -1):
             assert drive.update(start - n*.05, settled, 0., .03, True) == (0., 0.)
             assert not drive.done
         assert drive.update(start, settled, 0., .03, True) == (speed, 0.)
         assert drive.phase == "向前补走"
-        step_config.write_text("step_speed_mps: 0.25\n")
+        step_config(step_speed_mps=.25)
         assert drive.update(start + .9, settled - .04, 0., .03, True) == (speed, 0.)
         assert drive.update(start + 1., .32, 0., .03, False) == (0., 0.)
     for t in np.arange(4.1, 4.9, .05):
@@ -287,10 +292,10 @@ def test_approach_does_not_hand_off_while_still_far(monkeypatch, approach_io):
             return .375
         return .31
 
-    monkeypatch.setattr("plugins.bxi_table_grasp.approach.imu_edge_distance", distance)
+    monkeypatch.setattr("backend.demo.approach.imu_edge_distance", distance)
     io.run((stamp, stamp + 30) for stamp in range(1000, 8000, 50))
     speeds = [c.args[0].linear.x for c in io.velocity.publish.call_args_list]
-    assert sum(v == .28 and prev == 0. for prev, v in zip(speeds, speeds[1:])) >= 2
+    assert sum(v == .30 and prev == 0. for prev, v in zip(speeds, speeds[1:])) >= 2
     assert io.result["edge_distance"] == .31
     assert "approach_warning" not in io.result
 
@@ -334,7 +339,7 @@ def test_delayed_elf3_closed_loop(start, delay_ms, angle):
 
 
 def test_retreat_uses_current_odometry_to_clear_table_edge():
-    from plugins.bxi_table_grasp.retreat import rotation, table_outside_zone
+    from backend.demo.retreat import rotation, table_outside_zone
 
     zone = np.array([[.2, -.3], [.75, 0], [.2, .3]])
     heading = np.pi / 3

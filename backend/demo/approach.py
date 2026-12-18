@@ -2,21 +2,19 @@
 import asyncio
 from collections import deque
 from math import atan2, copysign, degrees, radians
-from pathlib import Path
 import time
 
 import numpy as np
-import yaml
+from backend.config import load_workflow
 
-from demo_table import TABLE_EDGE_DISTANCE, imu_edge_distance
-from .retreat import rotation, yaw
+from backend.demo.table_detection import imu_edge_distance
+from backend.robot.perception.geometry import rotation, yaw
 from .step_feedback import StepFeedback
 
 
 # Navigation gateway divides positive x by 1.2. ELF3 at 0.225 continues
 # about 9.6 cm after zero in the flat-floor simulation (head lidar origin).
 GATEWAY_COMMAND = "/cmd_vel_safe"
-FORWARD = .27
 RUNOUT = .096
 # Fit to ELF3 flat-floor starts at 0.27–0.28 m/s. After a 1 s pulse the
 # torso can rebound 2 cm. At 1.2 s it continues forward about 3–5 cm.
@@ -24,19 +22,14 @@ STARTUP_OFFSET = .29
 STEP_REBOUND = .02
 PERIOD = .05
 MAX_AGE = .2
-NEAR_LIMIT = TABLE_EDGE_DISTANCE - .10
-FAR_LIMIT = TABLE_EDGE_DISTANCE + .05
-CONFIG = Path(__file__).with_suffix(".yaml")
-STEP_CONFIG = Path("/opt/bxi/config/approach_step.yaml")
 
 
 class Approach:
-    def __init__(self, correction=False):
+    def __init__(self, correction=False, *, target=None):
         self.correction = correction
-        self.forward = FORWARD
-        if correction:
-            path = STEP_CONFIG if STEP_CONFIG.exists() else CONFIG
-            self.forward = float(yaml.safe_load(path.read_text())["step_speed_mps"])
+        config = load_workflow()["approach"]
+        self.forward = config["step_speed_mps" if correction else "forward_speed_mps"]
+        self.target = config["target_edge_distance_m"] if target is None else target
         self.started = None
         self.walking = False
         self.history = deque()
@@ -52,7 +45,7 @@ class Approach:
         now = stamp + age
         if self.started is None:
             self.started = now
-            if distance <= FAR_LIMIT:
+            if distance <= self.target + .05:
                 self.stopped = now
         if self.stopped is None:
             self.walking = self.walking or not grounded
@@ -63,7 +56,7 @@ class Approach:
                 rebound = STEP_REBOUND if self.correction else 0.
                 estimate = self.forward * (now - self.started) - STARTUP_OFFSET
                 runout = min(RUNOUT, max(-rebound, estimate))
-            if distance > TABLE_EDGE_DISTANCE + runout + speed * (age + PERIOD/2):
+            if distance > self.target + runout + speed * (age + PERIOD/2):
                 return self.forward
             self.stopped = now
         if (stamp - self.stopped >= .8 and grounded and stamp - start >= .25
@@ -76,7 +69,8 @@ class TableApproach:
     """Turn, settle, walk straight and recheck against the same table center."""
 
     def __init__(self):
-        config = yaml.safe_load(CONFIG.read_text())
+        config = load_workflow()["approach"]
+        self.target = config["target_edge_distance_m"]
         self.tolerance = radians(config["alignment_tolerance_deg"])
         # Once turning, aim near the center so rebound won't immediately retrigger a turn.
         self.turn_target = min(self.tolerance, radians(3))
@@ -100,8 +94,8 @@ class TableApproach:
                 self.phase = "正在停稳准备重新对准"
             else:
                 speed = self.drive.update(stamp, distance, age, grounded)
-                if self.drive.done and abs(error) <= self.tolerance and distance > FAR_LIMIT:
-                    self.drive = Approach(correction=True)
+                if self.drive.done and abs(error) <= self.tolerance and distance > self.target + .05:
+                    self.drive = Approach(correction=True, target=self.target)
                     speed = self.drive.update(stamp, distance, age, grounded)
                 self.phase = "正在确认停稳"
                 if speed:
@@ -133,7 +127,7 @@ class TableApproach:
                 return 0., 0.
             if abs(error) <= target:
                 self.rebound = 0.
-                self.drive = Approach()
+                self.drive = Approach(target=self.target)
                 self.phase = "已对准桌心"
                 return 0., 0.
             self.phase = "正在对准桌心"
@@ -259,9 +253,10 @@ async def approach_table(node, plan, check_control, result, timeout):
                 continue
             velocity.publish(command)
             if controller.done:
-                if not NEAR_LIMIT <= distance <= FAR_LIMIT:
+                near, far = controller.target - .10, controller.target + .05
+                if not near <= distance <= far:
                     result["approach_warning"] = (
-                        f"停稳后距桌沿 {distance * 100:.1f} 厘米，超出 {NEAR_LIMIT * 100:.0f}～{FAR_LIMIT * 100:.0f} 厘米范围，继续抓取")
+                        f"停稳后距桌沿 {distance * 100:.1f} 厘米，超出 {near * 100:.0f}～{far * 100:.0f} 厘米范围，继续抓取")
                 return scene.outline
         raise TimeoutError("等待靠桌点云、落脚反馈或到达超时")
     finally:

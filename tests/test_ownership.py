@@ -4,7 +4,7 @@ import pytest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from bxi_example_py_elf3.motion_velocity_selector import MotionVelocitySelector
 from test_adapter import Robot
-from adapter import Adapter
+from backend.navigation.state import Adapter
 
 
 class Ownership:

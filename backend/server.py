@@ -8,17 +8,29 @@ from pathlib import Path
 import secrets
 import time
 from urllib.parse import urlsplit, parse_qs, unquote
-from adapter import Adapter
-from bxi_client import NavigationClient, ApiError
+from backend.navigation.state import Adapter
+from backend.robot.client import NavigationClient, ApiError
 
-STATIC=Path(__file__).parent/'static'
+STATIC=Path(__file__).resolve().parents[1]/'frontend'
+ASSETS = {
+    "app.js": "app.js",
+    "demo.js": "demo/demo.js",
+    "index.html": "index.html",
+    "library.js": "maps/library.js",
+    "map-input.js": "shared/map-input.js",
+    "map-renderer.js": "shared/map-renderer.js",
+    "navigation.js": "navigation/app.js",
+    "style.css": "style.css",
+    "table-grasp.css": "demo/table-grasp.css",
+    "table-grasp.js": "demo/table-grasp.js",
+}
 
 class Server(ThreadingHTTPServer):
     daemon_threads=True
     def __init__(self,address,adapter):
         self.adapter=adapter
         self.obstacles=None
-        from plugins.bxi_table_grasp.workbench import WorkbenchGrasp
+        from backend.demo.workbench import WorkbenchGrasp
         self.grasp=WorkbenchGrasp(adapter,Path('/opt/bxi/config/grasp_web.json'))
         self.token=secrets.token_urlsafe(32)
         super().__init__(address,Handler)
@@ -126,19 +138,15 @@ class Handler(BaseHTTPRequestHandler):
                         result=a.command(body['op'],body)
                 elif path=='/api/table-grasp':
                     body=json.loads(self.rfile.read(length))
-                    if body['action']=='start_demo':
-                        result=self.server.grasp.start(body, scan=True)
-                    elif body['action']=='start':result=self.server.grasp.start(body)
-                    elif body['action']=='cancel':result=self.server.grasp.cancel()
-                    else:raise ValueError('未知抓取操作')
+                    result=self.server.grasp.command(body)
                 elif path=='/api/library/import':
                     result=a.library.import_pcd(self.rfile,length,unquote(self.headers.get('X-Filename','')))
                     a.library.catalog(a.maps)
                 else:return self.reply(404,{'error':'接口不存在'})
                 return self.reply(200,result)
-            if path in ('/', '/index.html', '/style.css', '/app.js', '/map-renderer.js',
-                        '/map-input.js', '/demo.js', '/library.js', '/table-grasp.js', '/table-grasp.css'):
-                file=STATIC/('index.html' if path=='/' else path[1:])
+            asset = 'index.html' if path == '/' else path.removeprefix('/')
+            if asset in ASSETS:
+                file = STATIC / ASSETS[asset]
                 mime={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8'}
                 return self.reply(200,file.read_bytes(),mime[file.suffix])
             if path=='/api/session':result={'token':self.server.token}
@@ -170,13 +178,13 @@ def main():
     parser.add_argument('--maps-root',default='/var/lib/bxi/maps')
     args=parser.parse_args()
     adapter=Adapter(NavigationClient(),args.data_root,args.maps_root)
-    from ownership import ControlOwnership
+    from backend.robot.ownership import ControlOwnership
     adapter.ownership=ControlOwnership(adapter.receive_ownership,adapter.receive_gait)
-    from head_scan import HeadScan
+    from backend.robot.head_scan import HeadScan
     adapter.head_scan=HeadScan(adapter.ownership.node)
     adapter.start()
     server=Server((args.host,args.port),adapter)
-    from obstacles import ObstacleMonitor
+    from backend.robot.perception.obstacles import ObstacleMonitor
     server.obstacles=adapter.obstacles=ObstacleMonitor.subscribe(adapter.ownership.node)
     try:server.serve_forever()
     finally:

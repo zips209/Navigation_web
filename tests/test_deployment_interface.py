@@ -9,9 +9,9 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 
-from plugins.bxi_table_grasp.gripper import GripperClient
-from plugins.bxi_table_grasp.task import GraspTask
-from plugins.bxi_table_grasp.workbench import WorkbenchGrasp
+from backend.robot.gripper import GripperClient
+from backend.demo.workflow import GraspTask
+from backend.demo.workbench import WorkbenchGrasp
 
 
 def test_demo_initialization_only_polls_status_and_recovers(tmp_path, monkeypatch):
@@ -111,7 +111,7 @@ def test_unified_service_reports_resident_display_name_and_demo_routes(tmp_path)
 
 def test_model_change_during_navigation_prevents_control_handoff(tmp_path):
     async def run():
-        nav = SimpleNamespace(wait_for_table=AsyncMock(), handoff=Mock())
+        nav = SimpleNamespace(navigate_to_table=AsyncMock(), approach_table=AsyncMock(), handoff=Mock())
         models = iter(["a", "b"])
         def reply(request):
             assert request.method == "GET" and request.url.path == "/api/v1/status"
@@ -122,7 +122,7 @@ def test_model_change_during_navigation_prevents_control_handoff(tmp_path):
             task = GraspTask(client, nav, {"inference_url": "http://gpu:18088"}, "key", {}, tmp_path)
             with pytest.raises(RuntimeError, match="模型已切换"):
                 await task.execute()
-        nav.wait_for_table.assert_awaited_once()
+        nav.navigate_to_table.assert_awaited_once()
         nav.handoff.assert_not_called()
 
     asyncio.run(run())
@@ -214,7 +214,10 @@ def test_demo_stops_gripper_on_arrival_or_termination(tmp_path, outcome):
         async def require_localized(self, map_id):
             assert map_id == "demo"
 
-        async def wait_for_table(self):
+        async def navigate_to_table(self):
+            return None
+
+        async def approach_table(self, arrival):
             events.append("table")
 
         @asynccontextmanager
@@ -296,7 +299,7 @@ def test_cancel_during_connect_waits_for_owner_before_stopping(tmp_path):
         task.config.update(delivery=None, skip_grasp=True, operations_timeout_s=1)
         task.skip_grasp = True
         task.check_standby = AsyncMock()
-        task.navigation = SimpleNamespace(handoff=handoff, wait_for_table=AsyncMock(), gripper=AsyncMock())
+        task.navigation = SimpleNamespace(handoff=handoff, navigate_to_table=AsyncMock(), approach_table=AsyncMock(), gripper=AsyncMock())
         task.command = connect
         async with task.client:
             execution = asyncio.create_task(task.execute())
@@ -323,3 +326,25 @@ def test_stop_waits_for_matching_connection():
     client.stop = SimpleNamespace(publish=publish)
     asyncio.run(client.stop_control("current", 1))
     assert sent == ["current", "current"]
+
+
+def test_workflow_controls_each_phase_independently(tmp_path, monkeypatch):
+    import yaml
+    from backend import config
+
+    settings = config.load_workflow()
+    for phase, seconds in [('navigation_to_table', 10), ('approach', 20),
+                           ('retreat', 30), ('navigation_to_endpoint', 40)]:
+        settings[phase]['timeout_s'] = seconds
+    settings['retreat']['enabled'] = False
+    workflow = tmp_path / 'workflow.yaml'
+    workflow.write_text(yaml.safe_dump(settings))
+    monkeypatch.setattr(config, 'WORKFLOW', workflow)
+    machine = tmp_path / 'machine.json'
+    machine.write_text('{"bxi":{"activate_via":"waypoint","arrival_timeout_s":999}}')
+    grasp = WorkbenchGrasp(SimpleNamespace(ownership=None), machine)
+    current = grasp.load_config()
+    assert current['bxi'] == dict(activate_via='waypoint', table_timeout_s=10,
+                                  approach_timeout_s=20, retreat_timeout_s=30,
+                                  arrival_timeout_s=40, deployment_timeout_s=45)
+    assert current['carry_preparation'] is False

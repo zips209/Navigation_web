@@ -2,7 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager, suppress
-from math import atan2, cos, sin, sqrt
+from math import cos, sqrt
 import os
 from pathlib import Path
 import tempfile
@@ -10,6 +10,9 @@ import time
 
 import numpy as np
 import yaml
+
+from backend.config import load_workflow
+from backend.robot.perception.geometry import rotation, yaw
 
 
 REVERSE_COMMAND = "/bxi/table_grasp/reverse_cmd_vel"
@@ -78,15 +81,6 @@ async def motion_monitor(node, check_control):
                         await process.wait()
     finally:
         node.destroy_client(client)
-
-
-def rotation(yaw):
-    return np.array([[cos(yaw), -sin(yaw)], [sin(yaw), cos(yaw)]])
-
-
-def yaw(quaternion):
-    x, y, z, w = quaternion.x, quaternion.y, quaternion.z, quaternion.w
-    return atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
 
 
 def convex_outline(points):
@@ -309,7 +303,7 @@ async def reverse_until_clear(node, check_control, table_outline, obstacles, tim
         reverse = Twist()
         # The installed gait policy lifts its feet at this command on the
         # flat-ground simulation. The former 0.12 m/s command stayed in stance.
-        reverse.linear.x = -.27
+        reverse.linear.x = -load_workflow()["retreat"]["speed_mps"]
         lookahead = abs(reverse.linear.x) * 2.  # Existing NearStop prediction horizon, in seconds.
         while time.monotonic() < until:
             current, angle, grid = await checked_pose(grid)

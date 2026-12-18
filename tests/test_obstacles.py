@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from obstacles import ObstacleMonitor
+from backend.robot.perception.obstacles import ObstacleMonitor
 
 
 def monitor():
@@ -34,7 +34,7 @@ def test_laser_hits_do_not_imply_stop_feedback():
 
 def test_wrong_frame_and_stale_data_do_not_leave_phantom_obstacles(monkeypatch):
     now = 10.
-    monkeypatch.setattr('obstacles.time.monotonic', lambda: now)
+    monkeypatch.setattr('backend.robot.perception.obstacles.time.monotonic', lambda: now)
     reader = monitor()
     msg = scan(.5)
     msg.header.frame_id = 'laser'

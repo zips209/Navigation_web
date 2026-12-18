@@ -1,0 +1,36 @@
+# Demo 各阶段的现场参数；速度为 m/s，距离为 m，超时为秒。
+table_detection:
+  stationary_scan_s: 3
+  extended_scan_s: 7
+  alignment_edge_distance_m: 1.0
+
+navigation_to_table:
+  timeout_s: 300
+
+approach:
+  timeout_s: 600
+  target_edge_distance_m: 0.30
+  forward_speed_mps: 0.27
+  step_speed_mps: 0.30
+  alignment_tolerance_deg: 15
+  heading_tolerance_deg: 15
+
+grasp:
+  deployment_timeout_s: 45
+  operations_timeout_s: 180
+  attempt_timeout_s: 20
+  camera_timeout_s: 8
+  qwen_timeout_s: 30
+  gripper_blocked_s: 1.0
+  # 开度均为标定全行程的比例。
+  closed_target_fraction: 0.02
+  blocked_gap_fraction: 0.03
+
+retreat:
+  enabled: true
+  timeout_s: 600
+  speed_mps: 0.27
+
+navigation_to_endpoint:
+  enabled: true
+  timeout_s: 600

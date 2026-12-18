@@ -15,12 +15,13 @@ from uuid import uuid4
 
 import httpx
 
+from backend.config import load_workflow
 from .capture import prompt_images
-from .gripper import GripperClient
+from backend.robot.gripper import GripperClient
 from .navigation import BxiNavigation
 from .approach import GATEWAY_COMMAND, approach_table
 from .retreat import REVERSE_COMMAND, motion_monitor, reverse_until_clear
-from .task import GraspTask, inference_api, model_status
+from .workflow import GraspTask, inference_api, model_status
 
 
 NAVIGATION_VELOCITY_TOPICS = (
@@ -55,7 +56,7 @@ class WorkbenchNavigation(BxiNavigation):
         await self.gripper.hold_for_normal(session, self.config["deployment_timeout_s"])
         self.delivery_session = session
 
-    async def wait_for_table(self):
+    async def navigate_to_table(self):
         adapter = self.adapter
         with adapter.lock:
             epoch = adapter._estop_epoch
@@ -65,7 +66,11 @@ class WorkbenchNavigation(BxiNavigation):
         await self.wait_for_single_goal(
             "桌前对齐", lambda: adapter.command("demo_navigate", {"plan_id": self.plan_id}),
             map_id=plan["map_id"])
-        self.result["stage"] = "table_approach"
+        return plan, epoch
+
+    async def approach_table(self, arrival):
+        plan, epoch = arrival
+        adapter = self.adapter
 
         def check_control():
             if self.cancel is not None and self.cancel.is_set():
@@ -81,7 +86,7 @@ class WorkbenchNavigation(BxiNavigation):
         check_control()
         node = adapter.ownership.node
         self.table_outline = await approach_table(
-            node, plan, check_control, self.result, self.config["arrival_timeout_s"])
+            node, plan, check_control, self.result, self.config["approach_timeout_s"])
         check_control()
         if self.result.get("approach_warning"):
             adapter.note(self.result["approach_warning"], "warning")
@@ -97,7 +102,7 @@ class WorkbenchNavigation(BxiNavigation):
         try:
             await asyncio.shield(submitted)
             if deadline is None:
-                deadline = time.monotonic() + self.config["arrival_timeout_s"]
+                deadline = time.monotonic() + self.config["table_timeout_s"]
             accepted = False
             while time.monotonic() < deadline:
                 self.check_movement()
@@ -185,7 +190,7 @@ class WorkbenchNavigation(BxiNavigation):
             node = adapter.ownership.node
             async with motion_monitor(node, check_control) as check_monitor:
                 return await reverse_until_clear(node, check_monitor, self.table_outline, adapter.obstacles,
-                                                 self.config["arrival_timeout_s"], report)
+                                                 self.config["retreat_timeout_s"], report)
 
         yield move
 
@@ -232,6 +237,22 @@ class WorkbenchGrasp:
                 "connection": "connected" if status.get("connected") else "disconnected",
                 "phase": phase, "running": phase == "running",
             }) if status.get("active") else None
+
+    def load_config(self):
+        config = json.loads(self.config_path.read_text())
+        workflow = load_workflow()
+        config.update(workflow["grasp"])
+        config["bxi"] = {
+            **config.get("bxi", {}),
+            "deployment_timeout_s": workflow["grasp"]["deployment_timeout_s"],
+            "arrival_timeout_s": workflow["navigation_to_endpoint"]["timeout_s"],
+            "table_timeout_s": workflow["navigation_to_table"]["timeout_s"],
+            "approach_timeout_s": workflow["approach"]["timeout_s"],
+            "retreat_timeout_s": workflow["retreat"]["timeout_s"],
+        }
+        config["delivery"] = workflow["navigation_to_endpoint"]["enabled"]
+        config["carry_preparation"] = workflow["retreat"]["enabled"]
+        return config
 
     def configuration_error(self):
         if not self.config_path.is_file():
@@ -296,7 +317,7 @@ class WorkbenchGrasp:
                 if self.adapter.stop.is_set():
                     break
                 try:
-                    config = json.loads(self.config_path.read_text())
+                    config = self.load_config()
                     self.refresh_model(client, config)
                 except (OSError, ValueError, KeyError):
                     with self.lock:
@@ -322,12 +343,22 @@ class WorkbenchGrasp:
             result["robot"] = {}
         return result
 
+    def command(self, body):
+        action = body['action']
+        if action == 'start_demo':
+            return self.start(body, scan=True)
+        if action == 'start':
+            return self.start(body)
+        if action == 'cancel':
+            return self.cancel()
+        raise ValueError('未知抓取操作')
+
     def start(self, body, *, skip_grasp=False, scan=False):
         plan_id = None if scan else body.get("plan_id")
         blocker = self.configuration_error()
         if blocker:
             raise ValueError(blocker)
-        config = json.loads(self.config_path.read_text())
+        config = self.load_config()
         config["skip_grasp"] = skip_grasp
         model_id = None
         if not skip_grasp:

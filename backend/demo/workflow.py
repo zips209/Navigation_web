@@ -147,7 +147,9 @@ class GraspTask:
 
     async def connect_at_table(self):
         self.result["stage"] = "navigation"
-        await self.navigation.wait_for_table()
+        arrival = await self.navigation.navigate_to_table()
+        self.result["stage"] = "table_approach"
+        await self.navigation.approach_table(arrival)
         await self.check_standby()
         robot_ip = await asyncio.to_thread(socket.gethostbyname, self.config["robot_ip"])
         self.result["stage"] = "handoff"

@@ -3,7 +3,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 import websocket
 
-from bxi_client import NavigationClient as WebClient
+from backend.robot.client import NavigationClient as WebClient
 from client.client import NavigationClient as CLIClient
 
 

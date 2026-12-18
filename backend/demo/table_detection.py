@@ -2,6 +2,8 @@
 import json
 import math
 import threading
+import time
+import uuid
 
 import numpy as np
 from scipy.optimize import brentq
@@ -9,7 +11,8 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import ConvexHull, cKDTree
 
-from ground import floor_plane
+from backend.config import load_workflow
+from backend.robot.perception.ground import floor_plane
 
 
 # Geometry of merged_80x75.glb, in metres. The post tapers below the top.
@@ -110,10 +113,6 @@ def _table_candidates(surface, below, plane, *, round_only):
     return matches
 
 
-ALIGNMENT_EDGE_DISTANCE = 1.0
-TABLE_EDGE_DISTANCE = 0.30
-
-
 def nearest_edge(outline, point):
     starts = np.asarray(outline)
     segments = np.roll(starts, -1, axis=0) - starts
@@ -134,20 +133,23 @@ def imu_edge_distance(outline, position):
 
 def approach_goals(table, robot, plan, resolution):
     """Choose one approach ray for both the heading alignment and final stop."""
+    settings = load_workflow()
+    alignment_distance = settings['table_detection']['alignment_edge_distance_m']
+    target_distance = settings['approach']['target_edge_distance_m']
     center = np.array([table['x'], table['y']])
     polygon = np.asarray(table['outline'])
-    outer = np.linalg.norm(polygon-center, axis=1).max() + 2 * ALIGNMENT_EDGE_DISTANCE
+    outer = np.linalg.norm(polygon-center, axis=1).max() + 2 * alignment_distance
     bearing = math.atan2(robot['y'] - table['y'], robot['x'] - table['x'])
     for offset in (0, 1, -1, 2, -2, 3, -3, 4):
         angle = bearing + offset * math.pi / 4
         direction = np.array([math.cos(angle), math.sin(angle)])
         yaw = math.atan2(-direction[1], -direction[0])
         goals = []
-        for distance in (ALIGNMENT_EDGE_DISTANCE, TABLE_EDGE_DISTANCE):
+        for distance in (alignment_distance, target_distance):
             radius = brentq(lambda r: imu_edge_distance(polygon, center + r*direction) - distance,
                             0, outer)
             x, y = center + radius * direction
-            if distance == ALIGNMENT_EDGE_DISTANCE:
+            if distance == alignment_distance:
                 # Only the staging pose is a Nav2 goal.
                 end = plan(x, y, yaw, start=None)
                 if end is None or math.dist(end, (x, y)) > resolution / math.sqrt(2) + 1e-6:
@@ -209,3 +211,104 @@ class DemoPlanner:
             endpoint = result.result.path.poses[-1].pose.position
             return endpoint.x, endpoint.y
         return None
+
+
+def plan_demo_table(adapter):
+    config = load_workflow()["table_detection"]
+    with adapter.lock:
+        adapter.demo_plan = None
+    adapter.refresh()
+    with adapter.lock:
+        identifier = adapter.runtime.get('active_map_id')
+        transition = adapter.runtime.get('transition_id')
+        robot = adapter.pose
+    adapter.require_localized(identifier)
+    if not identifier or robot is None:
+        raise ValueError('正在等待机器人在当前地图中的定位。')
+    # Use the full registered stream for matching. nav.cloud is throttled for preview.
+    capture = dict(start_ms=int(time.time() * 1000), frames={}, extending=False, head_phase='')
+    def receive_frame(stamp, xyz):
+        with adapter.lock:
+            if adapter.demo_capture is capture and capture['frames'] is not None and stamp > capture['start_ms']:
+                capture['frames'].setdefault(stamp, xyz)
+
+    with adapter.lock:
+        tf = adapter._cloud_transforms()
+        subscription = tf.subscribe_registered(receive_frame)
+        adapter.demo_capture = capture
+    try:
+        def can_sweep():
+            with adapter.lock:
+                return adapter.demo_capture is capture and adapter._can_sweep(epoch)
+        def reached(yaw):
+            nonlocal sweep_end_ms
+            with adapter.lock:
+                capture['head_phase']='向右扫视' if yaw>0 else '转回正前方' if yaw<0 else '已回正'
+                if yaw==0:
+                    sweep_end_ms=int(time.time()*1000)
+        def match_capture():
+            with adapter.lock:
+                if adapter.scan_cancel.is_set():
+                    raise ValueError('桌面扫描已取消。')
+                if adapter.demo_capture is not capture:
+                    raise ValueError('采集期间定位已变化，请重新匹配。')
+                frames = capture['frames'].copy()
+            if sweep_end_ms is not None:
+                sweep_count=sum(sweep_start_ms <= stamp <= sweep_end_ms for stamp in frames)
+                adapter.note(f'本轮匹配使用 {len(frames)} 帧，其中 {sweep_count} 帧采于转头扫视期间。')
+            return match_table(list(frames.values())), max(frames)
+
+        epoch=adapter._estop_epoch
+        sweep_start_ms=None
+        for scan in range(2):
+            sweep_end_ms=None
+            adapter.scan_cancel.wait(config["stationary_scan_s"])
+            try:
+                table, scan_ms = match_capture()
+                break
+            except InsufficientTableScan:
+                with adapter.lock:
+                    capture.update(extending=True, head_phase='')
+            if adapter.head_scan and can_sweep():
+                sweep_start_ms=int(time.time()*1000)
+                with adapter.lock:capture['head_phase']='向左扫视'
+                adapter.head_scan.sweep(can_sweep, reached, finished=adapter.scan_cancel.is_set)
+            else:
+                adapter.scan_cancel.wait(config["extended_scan_s"])
+            try:
+                table, scan_ms = match_capture()
+                break
+            except InsufficientTableScan:
+                if scan == 1:
+                    raise
+                with adapter.lock:
+                    capture.update(start_ms=int(time.time()*1000), frames={}, extending=False,
+                                   head_phase='未找到小桌，正在重新扫描')
+                adapter.note('首轮补扫后未找到小桌，自动重试一次。')
+        with adapter.lock:capture['frames']=None
+        if sweep_start_ms is not None:
+            with adapter.lock:
+                if adapter.pose is None or time.monotonic()-adapter.pose_received>1.25 or not can_sweep():
+                    raise ValueError('头部扫描后未取得回正时的定位，请重新预览。')
+                robot=adapter.pose
+        if adapter.demo_planner is None:
+            adapter.demo_planner = DemoPlanner(adapter.ownership.node)
+        cell = next((m.get('resolution', .05) for m in adapter.maps if m['id']==identifier), .05)
+        footprint = adapter.demo_planner.footprint()
+        alignment, goal = approach_goals(table, robot, adapter.demo_planner.plan, cell)
+        position = np.array([goal['x'], goal['y']])
+        edge_distance = imu_edge_distance(table['outline'], position)
+        if adapter.scan_cancel.is_set():
+            raise ValueError('桌面扫描已取消。')
+        adapter.refresh()
+        with adapter.lock:
+            if (adapter.scan_cancel.is_set() or adapter.demo_capture is not capture or adapter.runtime.get('transition_id') != transition
+                    or adapter.runtime.get('active_map_id') != identifier):
+                raise ValueError('定位已变化，请重新生成桌前目标。')
+            adapter.demo_plan = dict(id=uuid.uuid4().hex, map_id=identifier, table=table, alignment=alignment, goal=goal,
+                                  imu_edge_distance=edge_distance, footprint=footprint, scan_ms=scan_ms)
+            return adapter.demo_plan
+    finally:
+        with adapter.lock:
+            adapter.demo_capture = None
+        tf.node.destroy_subscription(subscription)

@@ -7,8 +7,8 @@ import tempfile
 import threading
 import uuid
 import numpy as np
-from pcd import read_xyz
-from ground import above_floor, floor_plane
+from backend.robot.perception.pcd import read_xyz
+from backend.robot.perception.ground import above_floor, floor_plane
 
 
 class Library:

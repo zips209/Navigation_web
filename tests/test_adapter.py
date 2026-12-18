@@ -12,9 +12,9 @@ from urllib.error import HTTPError
 import numpy as np
 import pytest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from adapter import Adapter
-from pcd import read_xyz,lzf_decode
-from server import Server
+from backend.navigation.state import Adapter
+from backend.robot.perception.pcd import read_xyz,lzf_decode
+from backend.server import Server
 
 HEADER='VERSION .7\nFIELDS x y z intensity\nSIZE 4 4 4 4\nTYPE F F F F\nCOUNT 1 1 1 1\nWIDTH 3\nHEIGHT 1\nPOINTS 3\nDATA '
 POINTS=np.array([[1,2,3,4],[-2,0,8,5],[np.nan,1,2,0]],dtype='<f4')
@@ -61,7 +61,7 @@ def adapter(tmp_path):
     a=Adapter(Robot(),tmp_path/'data',tmp_path/'maps');a.refresh();return a
 
 def test_demo_endpoint_without_routes(adapter, tmp_path, monkeypatch):
-    from plugins.bxi_table_grasp.workbench import WorkbenchGrasp
+    from backend.demo.workbench import WorkbenchGrasp
 
     config=tmp_path/'grasp.json'
     config.write_text('{"delivery": true}')
@@ -193,7 +193,7 @@ def test_cloud_delta_sends_a_replaced_map_and_keeps_live_points(adapter):
 
 
 def test_preview_prepares_each_file_version_once(adapter, monkeypatch):
-    import library as library_module
+    from backend.maps import workflow as library_module
 
     library = adapter.library
     source = library.imports / 'demo.pcd'
@@ -275,7 +275,7 @@ def test_empty_map_name_explained_without_robot_request(adapter,name):
 
 
 def test_mapping_start_failure_does_not_report_success(adapter):
-    from bxi_client import ApiError
+    from backend.robot.client import ApiError
     original=adapter.client.request
     def request(method,path,body=None,timeout=10):
         if path=='/api/v1/mapping/start':raise ApiError(502,{'error':'mapping_failed'})
@@ -323,7 +323,7 @@ def test_pose_uses_lidar_imu_z_in_display_frame(adapter, mode, frame):
     from types import SimpleNamespace
     from unittest.mock import Mock
     from tf2_ros import ExtrapolationException, LookupException
-    from transforms import FrameTransforms
+    from backend.robot.perception.transforms import FrameTransforms
 
     adapter.runtime['current_mode'] = mode
     adapter._visual_after_ms = 0
@@ -360,7 +360,7 @@ def test_cloud_transform_uses_measurement_time(adapter):
 
 def test_websocket_sends_only_application_pings(monkeypatch):
     import websocket
-    import bxi_client
+    from backend.robot import client as bxi_client
     clock=[0.0]
     class Socket:
         def __init__(self):self.sent=[];self.closed=False
@@ -402,7 +402,7 @@ def test_motion_stream_pushes_pose_updates(adapter):
     import threading
     import time
     from urllib.request import urlopen
-    from server import Server
+    from backend.server import Server
     adapter._visual_after_ms=0
     server=Server(('127.0.0.1',0),adapter)
     threading.Thread(target=server.serve_forever,daemon=True).start()
@@ -573,7 +573,7 @@ def test_scan_can_be_interrupted_without_waiting_for_recenter(adapter, op):
 @pytest.mark.parametrize('outcome', ['complete', 'canceled', 'missing', 'changed'])
 def test_demo_starts_with_a_fresh_scan(adapter, tmp_path, monkeypatch, outcome):
     from unittest.mock import Mock
-    from plugins.bxi_table_grasp import workbench
+    from backend.demo import workbench
 
     config = tmp_path/'demo.json'
     config.write_text('{"delivery":true}')

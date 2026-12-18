@@ -7,7 +7,7 @@ import sys
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from demo_table import approach_goals, imu_edge_distance
+from backend.demo.table_detection import approach_goals, imu_edge_distance
 import numpy as np
 
 
@@ -43,10 +43,10 @@ def test_approach_tries_robot_side_then_faces_table_from_reachable_side(bearing)
 @pytest.mark.parametrize('first_status', ['succeeded', 'failed', 'canceled'])
 def test_table_approach_requires_confirmed_alignment(tmp_path, first_status, monkeypatch):
     from unittest.mock import Mock
-    from plugins.bxi_table_grasp import workbench
+    from backend.demo import workbench
     from types import SimpleNamespace
-    from adapter import Adapter
-    from plugins.bxi_table_grasp.workbench import WorkbenchNavigation
+    from backend.navigation.state import Adapter
+    from backend.demo.workbench import WorkbenchNavigation
     from test_adapter import Robot
 
     robot = Robot()
@@ -57,7 +57,7 @@ def test_table_approach_requires_confirmed_alignment(tmp_path, first_status, mon
     goal = dict(x=1.7, y=0., yaw=0.)
     adapter.demo_plan = dict(id='p', map_id='m', alignment=alignment, goal=goal)
     result = dict(stage='navigation')
-    navigation = WorkbenchNavigation(None, adapter, dict(arrival_timeout_s=2), 'p',
+    navigation = WorkbenchNavigation(None, adapter, dict(table_timeout_s=2, approach_timeout_s=2), 'p',
                                      SimpleNamespace(normal=lambda: True), result)
 
     approached = []
@@ -86,7 +86,11 @@ def test_table_approach_requires_confirmed_alignment(tmp_path, first_status, mon
     monkeypatch.setattr(workbench, 'approach_table', advance)
 
     async def run():
-        task = asyncio.create_task(navigation.wait_for_table())
+        async def reach_table():
+            arrival = await navigation.navigate_to_table()
+            result['stage'] = 'table_approach'
+            await navigation.approach_table(arrival)
+        task = asyncio.create_task(reach_table())
         while not task.done() and (adapter.goal is None or adapter.pending):
             await asyncio.sleep(.01)
         if task.done():
@@ -115,7 +119,7 @@ def test_no_goal_when_no_side_is_reachable():
 
 def test_match_table_uses_the_present_table_and_handles_ambiguous_scans():
     import numpy as np
-    from demo_table import match_table
+    from backend.demo.table_detection import match_table
 
     x, y = np.mgrid[-3:3:.09, -3:3:.09]
     floor = np.column_stack([x.ravel(), y.ravel(), np.zeros(x.size)])
@@ -136,7 +140,7 @@ def test_match_table_uses_the_present_table_and_handles_ambiguous_scans():
 
 @pytest.mark.parametrize('visible_from', [.08, .30])
 def test_partial_round_top_uses_post_axis_and_restores_unseen_edge(visible_from):
-    from demo_table import match_table, InsufficientTableScan
+    from backend.demo.table_detection import match_table, InsufficientTableScan
 
     x, y = np.mgrid[-3:3:.09, -3:3:.09]
     floor = np.column_stack([x.ravel(), y.ravel(), np.zeros(x.size)])
@@ -159,7 +163,7 @@ def test_partial_round_top_uses_post_axis_and_restores_unseen_edge(visible_from)
 
 
 def test_distant_round_table_with_scattered_heights_needs_matching_post_and_rim():
-    from demo_table import InsufficientTableScan, match_table
+    from backend.demo.table_detection import InsufficientTableScan, match_table
 
     x, y = np.mgrid[-5:5:.12, -5:5:.12]
     floor = np.column_stack((x.ravel(), y.ravel(), np.zeros(x.size)))
@@ -210,7 +214,7 @@ def registered_cloud():
 
 def test_registered_cloud_uses_acquisition_time_and_map_frame(monkeypatch):
     from types import SimpleNamespace
-    from transforms import FrameTransforms
+    from backend.robot.perception.transforms import FrameTransforms
 
     tf = FrameTransforms.__new__(FrameTransforms)
     tf.node = SimpleNamespace(create_subscription=lambda msg, topic, callback, qos: (topic, callback))
@@ -236,8 +240,8 @@ def test_rescan_updates_preview_and_dispatch_uses_it_without_scanning(tmp_path, 
     import base64
     import gzip
     import numpy as np
-    import demo_table
-    from adapter import Adapter
+    from backend.demo import table_detection as demo_table
+    from backend.navigation.state import Adapter
     from test_adapter import Robot
     from types import SimpleNamespace
 
@@ -283,8 +287,8 @@ def test_rescan_updates_preview_and_dispatch_uses_it_without_scanning(tmp_path, 
 
 
 def test_extra_scans_only_after_insufficient_geometry(tmp_path, monkeypatch, registered_cloud):
-    import demo_table
-    from adapter import Adapter
+    from backend.demo import table_detection as demo_table
+    from backend.navigation.state import Adapter
     from test_adapter import Robot
     from types import SimpleNamespace
 
@@ -313,7 +317,7 @@ def test_extra_scans_only_after_insufficient_geometry(tmp_path, monkeypatch, reg
 
 def test_localization_scan_is_once_per_transition_and_stops_when_localized(tmp_path):
     from types import SimpleNamespace
-    from adapter import Adapter
+    from backend.navigation.state import Adapter
     from test_adapter import Robot
 
     robot = Robot()
@@ -348,8 +352,8 @@ def test_localization_scan_is_once_per_transition_and_stops_when_localized(tmp_p
 
 def test_scan_slews_yaw_only_and_returns_to_center(monkeypatch):
     from types import SimpleNamespace
-    from head_scan import HeadScan
-    import head_scan
+    from backend.robot.head_scan import HeadScan
+    from backend.robot import head_scan
 
     clock = [100.]
     sent = []
@@ -395,8 +399,8 @@ def test_scan_slews_yaw_only_and_returns_to_center(monkeypatch):
 def test_table_match_receives_clouds_between_head_turnarounds(tmp_path, monkeypatch, registered_cloud, success_at):
     import time
     from types import SimpleNamespace
-    import demo_table
-    from adapter import Adapter
+    from backend.demo import table_detection as demo_table
+    from backend.navigation.state import Adapter
     from test_adapter import Robot
 
     adapter = Adapter(Robot(), tmp_path/'data', tmp_path/'maps')
@@ -446,7 +450,7 @@ def test_table_match_receives_clouds_between_head_turnarounds(tmp_path, monkeypa
 def test_stop_services_interrupts_table_capture(tmp_path, registered_cloud, monkeypatch):
     import threading
     from concurrent.futures import ThreadPoolExecutor
-    from adapter import Adapter
+    from backend.navigation.state import Adapter
     from test_adapter import Robot
 
     adapter = Adapter(Robot(), tmp_path)

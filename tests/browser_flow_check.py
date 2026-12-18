@@ -6,8 +6,8 @@ import tempfile
 import threading
 from playwright.sync_api import sync_playwright
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from adapter import Adapter
-from server import Server
+from backend.navigation.state import Adapter
+from backend.server import Server
 from test_adapter import Robot
 
 class FlowRobot(Robot):

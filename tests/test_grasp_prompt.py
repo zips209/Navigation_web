@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from plugins.bxi_table_grasp.prompt_service import choose_prompt, wrist_occupied
-from plugins.bxi_table_grasp.task import GraspTask, grasp_wrist
+from backend.demo.prompt_service import choose_prompt, wrist_occupied
+from backend.demo.workflow import GraspTask, grasp_wrist
 
 
 @pytest.mark.parametrize("choice", [1, -1, 2, True])
@@ -61,7 +61,10 @@ def test_demo_uses_resident_model_and_uses_selected_gripper_feedback(tmp_path, m
         class Navigation:
             gripper = AsyncMock()
 
-            async def wait_for_table(self):
+            async def navigate_to_table(self):
+                return None
+
+            async def approach_table(self, arrival):
                 assert events == ["status"]
                 events.append("at_table")
 
@@ -201,7 +204,7 @@ def test_retry_keeps_prompt_but_restarts_verification(tmp_path):
 
 @pytest.mark.parametrize("interruption", ["open_command", "reached", "gap", "missing_commands"])
 def test_closure_requires_continuous_commands_and_feedback(interruption):
-    from plugins.bxi_table_grasp.gripper import ClosureFeedback
+    from backend.robot.gripper import ClosureFeedback
 
     detector = ClosureFeedback(1)
     for tick in range(21):

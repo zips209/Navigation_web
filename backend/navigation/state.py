@@ -10,10 +10,11 @@ import threading
 import time
 import uuid
 import numpy as np
-from bxi_client import NavigationClient, decode_cloud, decode_grid
-from library import Library
-from ground import above_floor, floor_plane
-from navigation_commands import COMMANDS, INACTIVE_TOUR_STATES, NAVIGATION, SCANS, save_demo_endpoint
+from backend.robot.navigation import navigate
+from backend.robot.client import NavigationClient, decode_cloud, decode_grid
+from backend.maps.workflow import Library
+from backend.robot.perception.ground import above_floor, floor_plane
+from backend.navigation.workflow import COMMANDS, INACTIVE_TOUR_STATES, NAVIGATION, SCANS, save_demo_endpoint
 
 
 class Adapter:
@@ -271,7 +272,7 @@ class Adapter:
 
     def _cloud_transforms(self):
         if self._tf is None:
-            from transforms import FrameTransforms
+            from backend.robot.perception.transforms import FrameTransforms
             self._tf=FrameTransforms()
         return self._tf
 
@@ -391,7 +392,7 @@ class Adapter:
                 ('paused','idle','canceled','stopped','succeeded','finished','completed') for c in channels.values())
             table_clearance=None
             if self.demo_plan and self.pose and self.ws_connected and self.bridge and r.get('localized'):
-                from demo_table import imu_edge_distance
+                from backend.demo.table_detection import imu_edge_distance
                 p=self.demo_plan
                 table_clearance=imu_edge_distance(p['table']['outline'], np.array([self.pose['x'], self.pose['y']]))
             return copy.deepcopy(dict(mode=mode,bridge=self.bridge,armed=normal,gait=gait,pause_channels=channels,ws_connected=self.ws_connected,
@@ -500,104 +501,8 @@ class Adapter:
         self.head_scan.sweep(allowed, lambda yaw: None, finished=finished)
 
     def plan_demo_table(self):
-        from demo_table import DemoPlanner, InsufficientTableScan, approach_goals, match_table, imu_edge_distance
-        with self.lock:
-            self.demo_plan = None
-        self.refresh()
-        with self.lock:
-            identifier = self.runtime.get('active_map_id')
-            transition = self.runtime.get('transition_id')
-            robot = self.pose
-        self.require_localized(identifier)
-        if not identifier or robot is None:
-            raise ValueError('正在等待机器人在当前地图中的定位。')
-        # Use the full registered stream for matching. nav.cloud is throttled for preview.
-        capture = dict(start_ms=int(time.time() * 1000), frames={}, extending=False, head_phase='')
-        def receive_frame(stamp, xyz):
-            with self.lock:
-                if self.demo_capture is capture and capture['frames'] is not None and stamp > capture['start_ms']:
-                    capture['frames'].setdefault(stamp, xyz)
-
-        with self.lock:
-            tf = self._cloud_transforms()
-            subscription = tf.subscribe_registered(receive_frame)
-            self.demo_capture = capture
-        try:
-            def can_sweep():
-                with self.lock:
-                    return self.demo_capture is capture and self._can_sweep(epoch)
-            def reached(yaw):
-                nonlocal sweep_end_ms
-                with self.lock:
-                    capture['head_phase']='向右扫视' if yaw>0 else '转回正前方' if yaw<0 else '已回正'
-                    if yaw==0:
-                        sweep_end_ms=int(time.time()*1000)
-            def match_capture():
-                with self.lock:
-                    if self.scan_cancel.is_set():
-                        raise ValueError('桌面扫描已取消。')
-                    if self.demo_capture is not capture:
-                        raise ValueError('采集期间定位已变化，请重新匹配。')
-                    frames = capture['frames'].copy()
-                if sweep_end_ms is not None:
-                    sweep_count=sum(sweep_start_ms <= stamp <= sweep_end_ms for stamp in frames)
-                    self.note(f'本轮匹配使用 {len(frames)} 帧，其中 {sweep_count} 帧采于转头扫视期间。')
-                return match_table(list(frames.values())), max(frames)
-
-            epoch=self._estop_epoch
-            sweep_start_ms=None
-            for scan in range(2):
-                sweep_end_ms=None
-                self.scan_cancel.wait(3.)
-                try:
-                    table, scan_ms = match_capture()
-                    break
-                except InsufficientTableScan:
-                    with self.lock:
-                        capture.update(extending=True, head_phase='')
-                if self.head_scan and can_sweep():
-                    sweep_start_ms=int(time.time()*1000)
-                    with self.lock:capture['head_phase']='向左扫视'
-                    self.head_scan.sweep(can_sweep, reached, finished=self.scan_cancel.is_set)
-                else:
-                    self.scan_cancel.wait(7.)
-                try:
-                    table, scan_ms = match_capture()
-                    break
-                except InsufficientTableScan:
-                    if scan == 1:
-                        raise
-                    with self.lock:
-                        capture.update(start_ms=int(time.time()*1000), frames={}, extending=False,
-                                       head_phase='未找到小桌，正在重新扫描')
-                    self.note('首轮补扫后未找到小桌，自动重试一次。')
-            with self.lock:capture['frames']=None
-            if sweep_start_ms is not None:
-                with self.lock:
-                    if self.pose is None or time.monotonic()-self.pose_received>1.25 or not can_sweep():
-                        raise ValueError('头部扫描后未取得回正时的定位，请重新预览。')
-                    robot=self.pose
-            if self.demo_planner is None:
-                self.demo_planner = DemoPlanner(self.ownership.node)
-            cell = next((m.get('resolution', .05) for m in self.maps if m['id']==identifier), .05)
-            footprint = self.demo_planner.footprint()
-            alignment, goal = approach_goals(table, robot, self.demo_planner.plan, cell)
-            position = np.array([goal['x'], goal['y']])
-            edge_distance = imu_edge_distance(table['outline'], position)
-            if self.scan_cancel.is_set():
-                raise ValueError('桌面扫描已取消。')
-            self.refresh()
-            with self.lock:
-                if (self.scan_cancel.is_set() or self.demo_capture is not capture or self.runtime.get('transition_id') != transition
-                        or self.runtime.get('active_map_id') != identifier):
-                    raise ValueError('定位已变化，请重新生成桌前目标。')
-                self.demo_plan = dict(id=uuid.uuid4().hex, map_id=identifier, table=table, alignment=alignment, goal=goal,
-                                      imu_edge_distance=edge_distance, footprint=footprint, scan_ms=scan_ms)
-                return self.demo_plan
-        finally:
-            with self.lock:
-                self.demo_capture = None
-            tf.node.destroy_subscription(subscription)
+        from backend.demo.table_detection import plan_demo_table
+        return plan_demo_table(self)
 
     def start_navigation(self,op,args):
         with self.lock:
@@ -617,27 +522,7 @@ class Adapter:
                     raise ValueError('已暂停本次桌前导航。')
             goals=[plan['alignment']]
             map_id=plan['map_id']
-        if not goals:raise ValueError('请先标记目标点')
-        self.require_localized(map_id)
-        token=self._release_token()
-        self._pause_manual()
-        if len(goals)==1:
-            result=self._post_navigation('/api/v1/nav/goal',self.pose_args(goals[0]));self.kind='single'
-        else:
-            route,points=self.save_route(map_id,goals,'网页执行路线',self.execution_routes.get(map_id))
-            with self.lock:
-                self.execution_routes[map_id] = route
-                self.persist()
-            result=self._post_navigation('/api/v1/tour/start',dict(map_id=map_id,route_id=route,waypoint_ids=[p['id'] for p in points],waypoint_headings={p['id']:p['heading'] for p in points},loop=False))
-            self.kind='multi'
-        with self.lock:
-            preempted=self.estop_active or self._estop_epoch!=estop_epoch
-        if preempted:
-            self._pause_all_navigation(timeout=5)
-            raise ValueError('急停已抢占本次导航启动，已重新请求暂停。')
-        self.goal=self.pose_args(goals[0]);self.nav={'state':'starting'}
-        self._release_navigation(token)
-        return result
+        return navigate(self, map_id, goals, estop_epoch)
 
     @contextmanager
     def _operation(self, op):

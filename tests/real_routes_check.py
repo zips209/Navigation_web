@@ -4,8 +4,8 @@ import json
 import sys
 import tempfile
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from adapter import Adapter
-from bxi_client import NavigationClient
+from backend.navigation.state import Adapter
+from backend.robot.client import NavigationClient
 c=NavigationClient();map_id=c.maps()['maps'][0]['id'];base=f'/api/v1/maps/{map_id}/routes'
 before=c.request('GET',base+'/default')
 route_id=None
