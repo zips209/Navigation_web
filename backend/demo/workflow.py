@@ -45,9 +45,14 @@ def grasp_wrist(task):
     return "left" if any(word in task for word in ("left gripper", "left hand", "左手", "左夹爪", "左臂")) else "right"
 
 
+class EndDemo(Exception):
+    """Operator requested an orderly exit from deployment."""
+
+
 class GraspTask:
     def __init__(self, client, navigation, config, key, result, directory, *,
-                 capture_prompt=None):
+                 capture_prompt=None, cancel_requested=lambda: False):
+        self.cancel_requested = cancel_requested
         self.client = client
         self.navigation = navigation
         self.config = config
@@ -145,6 +150,22 @@ class GraspTask:
         self.result["prompt"] = {**decision, "capture_ms": capture_ms,
                                  "total_ms": round((time.monotonic() - start) * 1000)}
 
+    def check_end_demo(self):
+        if self.cancel_requested():
+            raise EndDemo
+
+    async def select_until_canceled(self):
+        selecting = asyncio.create_task(self.select_prompt())
+        try:
+            while not selecting.done():
+                self.check_end_demo()
+                await asyncio.wait((selecting,), timeout=.15)
+            await selecting
+        finally:
+            if not selecting.done():
+                selecting.cancel()
+                await asyncio.gather(selecting, return_exceptions=True)
+
     async def connect_at_table(self):
         self.result["stage"] = "navigation"
         arrival = await self.navigation.navigate_to_table()
@@ -152,6 +173,8 @@ class GraspTask:
         await self.navigation.approach_table(arrival)
         await self.check_standby()
         robot_ip = await asyncio.to_thread(socket.gethostbyname, self.config["robot_ip"])
+        if self.cancel_requested():
+            raise asyncio.CancelledError
         self.result["stage"] = "handoff"
         async with self.navigation.handoff():
             await self.wait_for_bootstrap(robot_ip)
@@ -200,20 +223,33 @@ class GraspTask:
         self.result["stage"] = "standby"
         await self.check_standby()
         connected = await self.connect_at_table()
-        if self.skip_grasp:
-            self.result["decision"] = "skipped"
-            # Carry requires a new holding session even when no policy was started.
-            self.result["stage"] = "hold_pose"
-            hold_identity = self.confirm_hold(identity(connected), await self.command("stop"))
-        else:
-            self.check_model(connected)
-            await self.select_prompt()
-            try:
+        try:
+            self.check_end_demo()
+            if self.skip_grasp:
+                self.result["decision"] = "skipped"
+                self.result["stage"] = "hold_pose"
+                hold_identity = self.confirm_hold(identity(connected), await self.command("stop"))
+            else:
+                self.check_model(connected)
+                await self.select_until_canceled()
                 hold_identity = await self.grasp_until_verified(connected)
-            except Exception:
-                if destination:
-                    self.result["delivery"]["status"] = "skipped"
-                raise
+            self.check_end_demo()
+        except EndDemo:
+            self.result.update(stage="cancel_recovery", decision="skipped")
+            if destination:
+                self.result["delivery"]["status"] = "skipped"
+            state = await self.status()
+            owned = identity(state)
+            if owned[0] != self.result["connection_id"]:
+                raise RuntimeError("终止复位时部署连接已变更")
+            if state["robot"].get("phase") != "holding":
+                owned = self.confirm_hold(owned, await self.command("stop"))
+            await self.retract_and_return(owned)
+            raise asyncio.CancelledError
+        except Exception:
+            if destination:
+                self.result["delivery"]["status"] = "skipped"
+            raise
         if destination:
             await self.deliver(destination, hold_identity)
 
@@ -230,6 +266,7 @@ class GraspTask:
         self.result["wrist"] = side
         attempt = 0
         while True:
+            self.check_end_demo()
             attempt += 1
             self.result.update(stage="inference", attempt=attempt)
             owned = identity(current)
@@ -243,10 +280,13 @@ class GraspTask:
     async def grasp_once(self, owned, actions_before):
         self.check_model(await self.status())
         try:
+            self.check_end_demo()
             running = await self.command("start", model_id=self.model_id, task=self.result["policy_task"])
             evidence = await self.wait_for_attempt(running, owned, actions_before)
             self.result["stage"] = "hold"
             return await self.command("stop"), evidence
+        except EndDemo:
+            raise
         except BaseException:
             # Reconcile a potentially delivered START on this exact connection and generation.
             try:
@@ -258,10 +298,7 @@ class GraspTask:
                 self.result["stop_recovery_error"] = str(exc)
             raise
 
-    async def deliver(self, destination, owned):
-        delivery = self.result["delivery"]
-        delivery["status"] = "preparing"
-
+    async def retract_and_return(self, owned):
         def prepared(state):
             robot = state["robot"]
             if identity(state) != owned or robot.get("phase") != "holding":
@@ -270,6 +307,18 @@ class GraspTask:
                 self.result["stage"] = robot["reason"]
             return robot.get("carry_lower_done") is True
 
+        self.result["stage"] = "carry_preparation"
+        await self.command("carry", record_as="carry_lower", session_id=owned[1], lower_arms=True)
+        await after(self.status, prepared, self.config["operations_timeout_s"], "手臂下放和头部平视到位")
+        self.result["stage"] = "return_to_normal"
+        await self.navigation.return_to_normal(owned[1])
+        self.robot_status = {}
+        self.result["normal_confirmed"] = True
+
+    async def deliver(self, destination, owned):
+        delivery = self.result["delivery"]
+        delivery["status"] = "preparing"
+
         def report_distance(traveled):
             delivery["retreated_m"] = traveled
 
@@ -277,12 +326,9 @@ class GraspTask:
             delivery["retried"] = True
 
         try:
-            self.result["stage"] = "carry_preparation"
-            await self.command("carry", record_as="carry_lower", session_id=owned[1], lower_arms=True)
-            await after(self.status, prepared, self.config["operations_timeout_s"], "手臂下放和头部平视到位")
-            self.result["stage"] = "return_to_normal"
-            await self.navigation.return_to_normal(owned[1])
-            self.robot_status = {}
+            await self.retract_and_return(owned)
+            if self.cancel_requested():
+                raise asyncio.CancelledError
             if self.config.get("carry_preparation"):
                 delivery["retreated_m"] = 0.
                 self.result["stage"] = "carry_retreat"
@@ -301,6 +347,7 @@ class GraspTask:
         checking = None
         try:
             while True:
+                self.check_end_demo()
                 if identity(state) != owned or not state["running"]:
                     raise RuntimeError(f"本轮推理已中断：{state.get('last_error') or '会话改变'}")
                 if checking is not None and checking.done():

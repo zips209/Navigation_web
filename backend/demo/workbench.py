@@ -437,10 +437,7 @@ class WorkbenchGrasp:
             result["error"] = "任务已取消"
             result["stage"] = "canceled"
         except Exception as exc:
-            if job.cancel.is_set():
-                result.update(stage="canceled", error="任务已取消")
-            else:
-                result["error"] = str(exc)
+            result["error"] = str(exc)
         finally:
             if recording is not None:
                 recording.send_signal(signal.SIGINT)
@@ -456,7 +453,7 @@ class WorkbenchGrasp:
 
     def publish(self, result, robot=None):
         fields = ("stage", "task_id", "target", "model_id", "model_source", "policy_task", "attempt", "decision", "reason", "error",
-                  "gripper_stopped", "gripper_stop_error", "wrist", "approach_phase", "edge_distance",
+                  "gripper_stopped", "gripper_stop_error", "normal_confirmed", "wrist", "approach_phase", "edge_distance",
                   "approach_warning")
         payload = {field: result[field] for field in fields if field in result}
         delivery = result.get("delivery") or {}
@@ -474,14 +471,19 @@ class WorkbenchGrasp:
         async with httpx.AsyncClient(timeout=5, trust_env=False) as client:
             navigation = WorkbenchNavigation(client, self.adapter, config["bxi"], plan_id, self.gripper, result, job.cancel)
             task = GraspTask(client, navigation, config, key, result, directory,
-                             capture_prompt=partial(prompt_images, self.adapter.ownership.node))
+                             capture_prompt=partial(prompt_images, self.adapter.ownership.node),
+                             cancel_requested=job.cancel.is_set)
             execution = asyncio.create_task(task.execute())
             try:
                 while not execution.done():
                     self.publish(result, task.robot_status)
                     with self.adapter.lock:
                         preempted = self.adapter.estop_active or bool(self.adapter.control_state.get("stick_active"))
-                    if (job.cancel.is_set() or preempted) and result["stage"] != "stop_gripper_control":
+                    # Deployment handles operator termination at command boundaries.
+                    cancel_now = job.cancel.is_set() and result["stage"] in (
+                        "starting", "delivery_endpoint", "standby", "navigation", "table_approach",
+                        "carry_retreat", "delivery_navigation")
+                    if (cancel_now or preempted) and result["stage"] != "stop_gripper_control":
                         execution.cancel()
                         break
                     await asyncio.wait((execution,), timeout=.2)

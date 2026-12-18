@@ -11,7 +11,7 @@ const demoTask = (() => {
     carry_lower_at_sides:'双臂下放到身体两侧',
     carry_level_head:'头部抬起平视',carry_retreat:'正在后退',
     return_to_normal:'正在切回正常步态并交接夹爪',delivery_navigation:'正常步态 · 正在前往搬运终点',
-    stop_gripper_control:'正在停止夹爪控制',complete:'演示完成',canceled:'演示已取消'};
+    cancel_recovery:'正在终止抓取并复位',stop_gripper_control:'正在停止夹爪控制',complete:'演示完成',canceled:'演示已取消'};
   const movements = {starting:'目标已受理',pursuing:'行走中',blocked:'避障等待',navigating:'行走中',
     succeeded:'到达',finished:'完成',running:'执行中',paused:'暂停',failed:'失败',error:'失败',
     canceled:'取消',stopped:'停止',idle:'空闲'};
@@ -38,6 +38,7 @@ const demoTask = (() => {
     if (!task.active && (!currentId || task.task_id !== currentId)) return null;
     const phase = phases[task.stage] || '正在执行演示';
     if (task.gripper_stop_error) return ['夹爪停止未确认', task.gripper_stop_error, 'error'];
+    if (task.stage === 'canceled' && task.normal_confirmed) return [phase, '已收臂并切回正常步态'];
     if (task.stage === 'canceled') return [phase, task.gripper_stopped ? '夹爪控制已停止' : ''];
     if (task.error) return ['演示中断', task.error, 'error'];
     if (task.approach_warning && ['handoff','connect','prompt'].includes(task.stage)) {
