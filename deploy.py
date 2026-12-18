@@ -3,14 +3,18 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import time
 from urllib.request import urlopen
 
+import yaml
+
 SOURCE = Path(__file__).resolve().parent
 RUNTIME = Path("/opt/bxi/bin/navigation_web")
 UNIT = "bxi-navigation-web.service"
+SCAN_PARAMS = Path("/opt/bxi/bxi_rc_slam/install/share/nav/config/scan_params.yaml")
 MARKER = ".deployed-commit"
 SYNC = ["rsync", "-rclp", "--delete", "--exclude=/.venv/", "--chmod=D755,Fgo-w"]
 
@@ -24,6 +28,26 @@ def export(ref, directory):
     subprocess.run(["tar", "-xf", "-", "-C", directory], input=archive, check=True)
     (directory / MARKER).write_text(revision + "\n")
     return revision
+
+
+def sync_scan_radius(directory, *, check=False):
+    workflow = directory / "workflow.yaml"
+    settings = yaml.safe_load(workflow.read_text()) if workflow.exists() else {}
+    # Releases predating this setting used the navigation default of 20 cm.
+    radius = float(settings.get("scan_self_filter_radius_m", .20))
+    original = SCAN_PARAMS.read_text()
+    if yaml.safe_load(original)["/**"]["ros__parameters"]["range_min"] == radius:
+        return
+    if check:
+        raise RuntimeError(f"导航扫描配置与发布版本存在差异，预期 range_min={radius}")
+    # Preserve the navigation package's comments and all other scanner parameters.
+    updated = re.sub(r"(?m)^([ \t]+range_min:[ \t]*)[^#\s]+", lambda m: m[1] + str(radius), original)
+    if yaml.safe_load(updated)["/**"]["ros__parameters"]["range_min"] != radius:
+        raise RuntimeError("无法更新导航扫描配置的 range_min")
+    with tempfile.NamedTemporaryFile("w") as config:
+        config.write(updated)
+        config.flush()
+        subprocess.run(["sudo", "rsync", "--checksum", "--chmod=F644", config.name, str(SCAN_PARAMS)], check=True)
 
 
 def verify(directory):
@@ -51,6 +75,7 @@ def install(directory, localized_map):
     subprocess.run(["sudo", *SYNC, "--owner", "--group", "--chown=root:root",
                     f"{directory}/", f"{RUNTIME}/"], check=True)
     verify(directory)
+    sync_scan_radius(directory)
     subprocess.run(["sudo", "systemctl", "restart", UNIT], check=True)
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
@@ -93,6 +118,7 @@ def main():
             print("已发布提交", old, flush=True)
             if args.check:
                 verify(previous)
+                sync_scan_radius(previous, check=True)
                 print("运行目录校验通过")
                 return
         elif args.baseline and not args.check and args.baseline.resolve() != RUNTIME.resolve():
