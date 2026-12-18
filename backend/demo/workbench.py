@@ -190,7 +190,7 @@ class WorkbenchNavigation(BxiNavigation):
             node = adapter.ownership.node
             async with motion_monitor(node, check_control) as check_monitor:
                 return await reverse_until_clear(node, check_monitor, self.table_outline, adapter.obstacles,
-                                                 self.config["retreat_timeout_s"], report)
+                                                 self.config["arrival_timeout_s"], report)
 
         yield move
 
@@ -247,7 +247,6 @@ class WorkbenchGrasp:
             "deployment_timeout_s": workflow["grasp"]["deployment_timeout_s"],
             "arrival_timeout_s": workflow["navigation_timeout_s"],
             "approach_timeout_s": workflow["approach"]["timeout_s"],
-            "retreat_timeout_s": workflow["retreat"]["timeout_s"],
         }
         config["delivery"] = workflow["navigation_to_endpoint"]["enabled"]
         config["carry_preparation"] = workflow["retreat"]["enabled"]

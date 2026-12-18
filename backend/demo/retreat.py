@@ -148,13 +148,13 @@ class RetreatCorridor:
     def blocker(self, grid, position, heading, distance):
         m = grid.metadata
         if m.resolution != self.resolution:
-            return "后退过程中局部地图分辨率变化"
+            raise RuntimeError("后退过程中局部地图分辨率变化")
         turn = rotation(heading)
         outline = np.concatenate((self.footprint, self.footprint - [distance, 0.])) @ turn.T + position
         origin = self.origin(grid)
         if np.any(outline.min(axis=0) - self.margin < origin) or np.any(
                 outline.max(axis=0) + self.margin >= origin + self.resolution * np.array([m.size_x, m.size_y])):
-            return "后退通道超出局部代价地图范围"
+            raise RuntimeError("后退通道超出局部代价地图范围")
         points, costs = self.occupied(grid)
         ids = self.cell_ids(points)
         self.front_contacts.intersection_update(map(tuple, ids[costs != 255]))
@@ -305,6 +305,7 @@ async def reverse_until_clear(node, check_control, table_outline, obstacles, tim
         # flat-ground simulation. The former 0.12 m/s command stayed in stance.
         reverse.linear.x = -load_workflow()["retreat"]["speed_mps"]
         lookahead = abs(reverse.linear.x) * 2.  # Existing NearStop prediction horizon, in seconds.
+        blocked = None
         while time.monotonic() < until:
             current, angle, grid = await checked_pose(grid)
             if time.monotonic() >= until:
@@ -320,12 +321,12 @@ async def reverse_until_clear(node, check_control, table_outline, obstacles, tim
                 publisher.publish(Twist())
             else:
                 blocked = corridor.blocker(grid, current, angle, lookahead)
-                if blocked:
-                    raise RuntimeError(blocked)
-                publisher.publish(reverse)
+                publisher.publish(Twist() if blocked else reverse)
             sent = True
             await asyncio.sleep(.06)
             grid = await read_costmap()
+        if blocked:
+            raise TimeoutError(f"后退等待障碍消失超时：{blocked}")
         raise TimeoutError("后退超时，未确认前方避障区已清空")
     finally:
         try:

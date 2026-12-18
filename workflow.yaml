@@ -1,5 +1,5 @@
 # Demo 各阶段的现场参数；速度为 m/s，距离为 m，超时为秒。
-# 桌前导航和终点导航共用，每段普通导航的等待上限。
+# 桌前导航、后退和终点导航共用，每段的等待上限。
 navigation_timeout_s: 300
 
 table_detection:
@@ -30,7 +30,6 @@ grasp:
 
 retreat:
   enabled: true
-  timeout_s: 600
   speed_mps: 0.27
 
 navigation_to_endpoint:
